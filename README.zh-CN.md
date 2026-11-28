@@ -1,17 +1,19 @@
 # Vault Branch Sync 使用说明
 
-用一个 GitHub 私有仓库在电脑、iPhone、iPad 和其他装有 Obsidian 的设备间同步笔记。离线时直接写，联网后按一次同步。每次提交都可以在自己的仓库里查看。
+用一个 GitHub 私有仓库在电脑、iPhone、iPad 和其他装有 Obsidian 的设备间同步笔记。每台设备只需启用 Vault Branch Sync。桌面用系统 Git 操作已有工作区，手机直接连接 GitHub。每次提交都可以在自己的仓库里查看。
 
 ## 第一次接入
 
-1. 使用 Obsidian 1.11.4 或更新版本。在社区插件里启用 **Vault Branch Sync**。手动安装时，把同一发行版的 `main.js` 和 `manifest.json` 放入库内的 `.obsidian/plugins/vault-branch-sync/`，重新打开 Obsidian。[GitHub 安装包](https://github.com/feichai0017/vault-branch-sync/releases/latest)
+笔记库已经是桌面 Git 工作区时，点左侧图标即可查看更改。新装插件会识别库根目录里的 .git。手机和普通笔记库按下面的步骤连接 GitHub。
+
+1. 使用 Obsidian 1.11.4 或更新版本。在社区插件里启用 **Vault Branch Sync**。手动安装时，把同一发行版的 `main.js`、`manifest.json` 和 `styles.css` 放入库内的 `.obsidian/plugins/vault-branch-sync/`，重新打开 Obsidian。[GitHub 安装包](https://github.com/feichai0017/vault-branch-sync/releases/latest)
 2. 为笔记准备一个 GitHub **私有**仓库。打开 **设置 → Vault Branch Sync**，填入 `用户名/仓库名`。分支留空会采用仓库的默认分支，其他分支需先在 GitHub 创建。
 3. 在 GitHub 创建细粒度令牌，选择 **Only select repositories**，只勾选自己的笔记仓库，把 **Contents** 设为 **Read and write**。在插件里粘贴令牌，点 **保存连接**。每台设备单独设置一次。[GitHub 官方说明](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens)
 4. 点 **仅接收**。首次下载时，本机独有的草稿留在本机。如果远端是空仓库，在已经有笔记的那台设备再点 **预览同步改动**，勾选要首次上传的文件。空仓库的首次上传会先用一个已选文件建立分支，其余已选文件进入第二个提交。
 
 ## 平时怎么用
 
-写完笔记，点侧栏同步图标或运行 **与 GitHub 同步**。预览会列出待接收的文件，以及本机新增、修改和删除的文件。可以把论文笔记、配图和学习首页一起勾选，再点 **应用选择**。未选的草稿留在本机，下次预览仍可勾选。点 **取消** 会直接关闭预览。
+在直连 GitHub 的设备上写完笔记，点侧栏同步图标或运行 **与 GitHub 同步**。预览会列出待接收的文件，以及本机新增、修改和删除的文件。可以把论文笔记、配图和学习首页一起勾选，再点 **应用选择**。未选的草稿留在本机，下次预览仍可勾选。点 **取消** 会直接关闭预览。
 
 勾选一篇笔记后，**已选笔记引用的改动配图** 会列出这篇笔记链接或嵌入的新增、修改图片。点某个文件旁的 **勾选配图** 将它加入同一提交。笔记只链接了 Excalidraw 源图或 SVG 时，列表也会寻找有改动的配套文件。
 
@@ -27,15 +29,18 @@
 
 ### 恢复单篇笔记
 
-打开 Markdown 笔记，从命令面板或文件菜单运行 **查看本篇 GitHub 历史**。列表按每页 20 条显示当前分支上这个路径的提交。点 **预览 → 恢复为副本**，插件会在原笔记旁创建带短提交号的新文件。当前笔记和已有副本都保留。新副本在你勾选提交后才会上传。
+打开 Markdown 笔记，从命令面板或文件菜单运行 **查看本篇笔记历史**。列表按每页 20 条显示当前分支上这个路径的提交。点 **预览 → 恢复为副本**，插件会在原笔记旁创建带短提交号的新文件。当前笔记和已有副本都保留。新副本在你勾选提交后才会上传。
 
 ## 在桌面边写边看 Git 改动
 
-如果笔记库根目录是 Git 工作区，在第三方插件中启用 **Git**，然后在 Vault Branch Sync 设置里打开 **在本机使用 Git 插件同步**。点左侧 **Git** 看改动，点文件名查看差异，点文件旁的 **+** 暂存整篇，也可以在编辑器行旁暂存一段。选好后点一次左侧 **Sync**，插件会按 Git 设置里的提交说明模板创建提交，再推送到当前分支的上游。暂存后又写的文字留在工作区。Git 会一起推送该分支此前尚未上传的本地提交。[Git 插件](https://github.com/Vinzent03/obsidian-git)
+电脑安装 Git 后，把已有工作区的根目录作为笔记库打开。在「设置 → Vault Branch Sync」启用「使用本地 Git 工作区」。插件直接调用系统 Git，沿用当前分支、上游和本机 Git 凭据。1.4 已开启 Git 联动的设备会沿用本地工作区，升级时会读取之前的提交说明、日期格式、推送权限和启动拉取偏好。可以停用原来的 Git 社区插件。
 
-暂存区为空时，Sync 通常会提示先暂存。如果上一次已经提交、推送却失败了，分支和上游仍在原位时，再点 Sync 会重试原提交。如果另一台设备已推送，先在 Git 面板获取并核对远端改动，整合后用 **Git: Push**。
+1. 点左侧图标打开**笔记更改**，面板可以一直留在右边。点文件名看差异，点 **+** 暂存整篇，点 **−** 取消暂存。已跟踪的文本文件还可以点**暂存这段**或**取消暂存这段**。
+2. 手机已经上传时，在 Mac 面板点**拉取**。如果 Mac 也改了这篇，先暂存并点**仅提交暂存**，再拉取。遇到冲突，打开冲突文件，整理好正文，点 **+** 标记已解决，再点 **Sync**。Git 已自动合并时，可直接点**推送本地提交**。
+3. **Sync** 提交当前暂存区并推送到分支上游，暂存以后又写的文字留到下次。推送也会带上这个分支之前尚未上传的提交。如果断网，重新点 Sync 可重试原提交。要连整库的草稿和附件一并提交，单独运行**提交并同步整个工作区**。
+4. 开启**打开笔记库时拉取**后，插件会在打开干净的工作区时尝试快进。日常的 Sync 只负责提交与推送。打开某篇笔记运行**查看本篇笔记历史**，离线也能预览本地提交、恢复为副本。
 
-点 **用 Git 拉取** 会从当前本地分支的上游拉取。这个开关只存在这台电脑上，自动拉取也由 Git 插件控制。查看单篇 GitHub 历史仍使用已保存的 GitHub 连接。手机继续使用 **仅接收** 和 **预览同步改动**。
+iPhone 和 iPad 直接点**预览同步改动**，展开**比较段落**，勾选笔记再点**应用选择**。手机沿用现有笔记库、GitHub 连接和上次同步记录，无需克隆 .git。
 
 ## 同步范围
 
@@ -52,4 +57,4 @@
 gh attestation verify main.js --repo feichai0017/vault-branch-sync --signer-workflow feichai0017/vault-branch-sync/.github/workflows/release-provenance.yml --deny-self-hosted-runners
 ```
 
-发版时，把 `main.js` 和 `manifest.json` 一起附在 GitHub Release 里。发布后，GitHub Actions 自动检出对应标签、运行测试并重新构建。只有构建产物和发布的 `main.js` 逐字节一致，才会为它的 SHA-256 摘要签发证明。要给旧版本补签，可以在 Actions 的 **Release provenance** 里填写已发布的标签。签名记录里可以查到重建使用的源码提交。[发版工作流](.github/workflows/release-provenance.yml)
+发版时，把 `main.js`、`manifest.json` 和 `styles.css` 一起附在 GitHub Release 里。发布后，GitHub Actions 自动检出对应标签、运行测试并重新构建。只有构建产物和发布的 `main.js` 逐字节一致，才会为它的 SHA-256 摘要签发证明。要给旧版本补签，可以在 Actions 的 **Release provenance** 里填写已发布的标签。签名记录里可以查到重建使用的源码提交。[发版工作流](.github/workflows/release-provenance.yml)

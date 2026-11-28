@@ -1,0 +1,26 @@
+.vbs-changes .vbs-actions, .vbs-changes .vbs-file {
+    display: flex;
+    align-items: center;
+    gap: var(--size-4-1);
+}
+.vbs-changes .vbs-actions { flex-wrap: wrap; }
+.vbs-changes .vbs-branch { margin: var(--size-4-3) 0; color: var(--text-muted); overflow-wrap: anywhere; }
+.vbs-changes .vbs-file { padding: var(--size-2-1); border-radius: var(--radius-s); }
+.vbs-changes .vbs-file.is-selected { background: var(--background-modifier-hover); }
+.vbs-changes .vbs-path {
+    flex: 1;
+    min-width: 0;
+    height: auto;
+    text-align: start;
+    justify-content: start;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    background: transparent;
+    box-shadow: none;
+}
+.vbs-changes .vbs-file small { color: var(--text-muted); }
+.vbs-changes .vbs-detail h4 { overflow-wrap: anywhere; }
+.vbs-changes .vbs-diff { overflow: auto; font-size: var(--font-ui-small); padding: var(--size-4-2); tab-size: 4; }
+.vbs-changes .vbs-add { color: var(--text-success); }
+.vbs-changes .vbs-remove { color: var(--text-error); }
+.vbs-changes .vbs-range { color: var(--text-accent); }

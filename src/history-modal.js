@@ -4,17 +4,18 @@ import {restoreCopy} from "./history.js";
 import {t} from "./review.js";
 
 export class NoteHistory extends Modal {
-    constructor(app, file, api) {
+    constructor(app, file, api, title = t("GitHub note history", "单篇 GitHub 历史")) {
         super(app);
         this.path = file.path;
         this.api = api;
+        this.historyTitle = title;
         this.previewRequest = 0;
         this.page = 0;
     }
 
     onOpen() {
         this.historyOpen = true;
-        this.setTitle(t("GitHub note history", "单篇 GitHub 历史"));
+        this.setTitle(this.historyTitle);
         this.contentEl.createEl("p", {text: this.path});
         this.list = this.contentEl.createDiv();
         this.more = this.contentEl.createEl("button", {text: t("Load older versions", "加载更早的版本")});
@@ -27,7 +28,7 @@ export class NoteHistory extends Modal {
         this.more.disabled = true;
         try {
             if (!this.head) {
-                await this.api.repository();
+                await this.api.repository?.();
                 this.head = await this.api.head();
             }
             const rows = this.head ? await this.api.noteHistory(this.path, this.head, this.page + 1) : [];

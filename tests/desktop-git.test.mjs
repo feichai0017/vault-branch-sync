@@ -1,48 +1,53 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {execFile} from "node:child_process";
-import {mkdtemp, mkdir, rename, rm, writeFile} from "node:fs/promises";
+import {access, mkdtemp, mkdir, readFile, rename, rm, writeFile} from "node:fs/promises";
 import {webcrypto} from "node:crypto";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {createRequire} from "node:module";
 import {promisify} from "node:util";
 import {runInNewContext} from "node:vm";
 import {build} from "esbuild";
 
-const bundle = await build({entryPoints: ["src/plugin.js"], bundle: true, write: false, format: "cjs", external: ["obsidian"]});
+const bundle = await build({entryPoints: ["src/plugin.js"], bundle: true, write: false, format: "cjs", external: ["obsidian", "child_process"]});
 const exec = promisify(execFile);
+const nodeRequire = createRequire(import.meta.url);
 
-function device({mobile = false, enabled = true, installed = true, checkout = true, provider} = {}) {
-    const commands = [], notices = [], storage = new Map([["vault-branch-sync.desktop-git", enabled]]);
-    const module = {exports: {}};
+async function device(folder, {mobile = false, storage = new Map(), legacy} = {}) {
+    const notices = [], module = {exports: {}};
     const obsidian = {
-        Platform: {isMobile: mobile}, Plugin: class {}, Modal: class {}, PluginSettingTab: class {},
-        getLanguage: () => "en", Notice: class { constructor(message) { notices.push(message); } }
+        Platform: {isMobile: mobile}, Plugin: class {}, Modal: class {}, ItemView: class {}, PluginSettingTab: class {},
+        getLanguage: () => "en", moment: () => ({format: () => "2026-11-29"}),
+        Notice: class { constructor(message) { notices.push(message); } }
     };
-    runInNewContext(bundle.outputFiles[0].text, {module, require: () => obsidian, TextEncoder, TextDecoder, crypto: webcrypto});
+    const require = name => {
+        if (name === "obsidian") return obsidian;
+        assert.equal(mobile, false, "A mobile device must never load Node modules");
+        assert.equal(name, "child_process");
+        return nodeRequire(name);
+    };
+    runInNewContext(bundle.outputFiles[0].text, {module, require, TextEncoder, TextDecoder, process, crypto: webcrypto});
     const plugin = new module.exports.default();
     plugin.active = true;
     plugin.app = {
         loadLocalStorage: key => storage.get(key), saveLocalStorage: (key, value) => storage.set(key, value),
-        vault: {adapter: {exists: async path => path === ".git" && checkout}}, workspace: {trigger() {}},
-        plugins: {getPlugin: name => installed && name === "obsidian-git" ? provider : null},
-        commands: {listCommands: () => installed ? [{id: "obsidian-git:open-git-view"}] : [],
-            executeCommandById: id => { commands.push(id); return true; }}
+        vault: {configDir: ".obsidian", adapter: {
+            exists: async path => {
+                if (legacy && path.endsWith("obsidian-git/data.json")) return true;
+                if (!folder) return false;
+                try { await access(join(folder, path)); return true; } catch { return false; }
+            },
+            read: async () => JSON.stringify(legacy), getBasePath: () => folder
+        }},
+        workspace: {getLeavesOfType: () => [], getActiveViewOfType: () => null}
     };
-    return {plugin, commands, notices, storage};
+    if (!mobile) await plugin.prepareDesktop();
+    return {plugin, notices, storage};
 }
 
-test("desktop background receive stays idle and explicit receive delegates to Git Pull", async () => {
-    const {plugin, commands} = device();
-    plugin.connection = () => { throw Error("A desktop Git operation should not open an API connection"); };
-    await plugin.run(false, true);
-    await plugin.run(false);
-    assert.deepEqual(commands, ["obsidian-git:pull"]);
-    assert.match(plugin.statusText(), /Desktop Git/);
-});
-
 async function checkout(t) {
-    const root = await mkdtemp(join(tmpdir(), "staged-vault-"));
+    const root = await mkdtemp(join(tmpdir(), "standalone-vault-"));
     t.after(() => rm(root, {recursive: true, force: true}));
     const folder = join(root, "notes"), upstream = join(root, "remote.git");
     await mkdir(folder);
@@ -58,147 +63,201 @@ async function checkout(t) {
     await git("commit", "-m", "Base");
     await git("remote", "add", "origin", upstream);
     await git("push", "-u", "origin", "main:refs/heads/reading/main");
-    const pushCalls = [];
-    const provider = {
-        settings: {commitMessage: "Reviewed notes"}, promiseQueue: {addTask: task => void task()},
-        gitManager: {
-            status: async () => ({conflicted: [], staged: (await git("diff", "--cached", "--name-only", "-z")).split("\0").filter(Boolean)}),
-            formatCommitMessage: async value => value,
-            git: {
-                raw: args => {
-                    if (args[0] !== "push") return git(...args);
-                    pushCalls.push(Array.from(args));
-                    return git(...args, "--progress");
-                },
-                commit: async message => { await git("commit", "-m", message); return {commit: (await git("rev-parse", "--short", "HEAD")).trim()}; }
-            }
-        }
-    };
     const remote = (...args) => git("--git-dir=" + upstream, ...args);
-    return {...device({provider}), provider, upstream, git, remote, file, pushCalls};
+    const session = await device(folder);
+    return {...session, folder, upstream, git, remote, file, repo: await session.plugin.desktop()};
 }
 
-test("Sync pushes exactly the index to the tracked branch and ignores later edits, drafts and unrelated refs", async t => {
-    const {plugin, git, remote, file, pushCalls, notices} = await checkout(t);
-    await file("Paper.md", "base\nselected\n");
-    await git("add", "--", "Paper.md");
-    await file("Paper.md", "base\nselected\nstill writing\n");
-    await file("Draft.md", "private draft");
+test("one plugin commits exactly the real index to the tracked branch and leaves later edits and other refs alone", async t => {
+    const {plugin, git, remote, file, notices} = await checkout(t);
+    await file("Paper.md", "selected\n");
+    await plugin.perform("stage", "Paper.md");
+    await file("Paper.md", "selected\nstill writing\n");
+    await file("草稿.md", "private");
     await git("branch", "other");
     await git("config", "remote.origin.push", "refs/heads/other:refs/heads/other");
     await plugin.run(true);
     assert.match(notices.at(-1), /Pushed .*origin\/reading\/main/);
-    assert.equal(await remote("show", "reading/main:Paper.md"), "base\nselected\n");
+    assert.equal(await remote("show", "reading/main:Paper.md"), "selected\n");
     assert.equal((await remote("ls-tree", "--name-only", "reading/main")).trim(), "Paper.md");
     assert.match(await git("diff", "--", "Paper.md"), /\+still writing/);
     assert.equal(await remote("for-each-ref", "refs/heads/other"), "");
-    assert.equal((await git("log", "-1", "--format=%s")).trim(), "Reviewed notes");
     await plugin.run(true);
     assert.match(notices.at(-1), /Nothing staged/);
-    assert.equal(pushCalls.length, 1);
 });
 
-test("a rejected push persists across restart and an empty-index retry uploads the same commit", async t => {
-    const {plugin, provider, storage, upstream, git, remote, file, notices, pushCalls} = await checkout(t);
+test("empty-index retry after restart pushes the saved commit to the same destination only", async t => {
+    const {plugin, folder, storage, upstream, git, remote, file, notices} = await checkout(t);
     await file("Paper.md", "selected");
-    await git("add", "--", "Paper.md");
+    await plugin.perform("stage", "Paper.md");
     await rename(upstream, upstream + ".offline");
     try { await plugin.run(true); } finally { await rename(upstream + ".offline", upstream); }
     const sha = (await git("rev-parse", "HEAD")).trim();
     assert.match(notices.at(-1), /Local commit .* was kept/);
     assert.notEqual((await remote("rev-parse", "reading/main")).trim(), sha);
-    await file("Paper.md", "new unstaged revision");
-    const reopened = device({provider});
-    for (const [key, value] of storage) reopened.storage.set(key, value);
+    await file("Paper.md", "unstaged revision");
+    const reopened = await device(folder, {storage});
     await reopened.plugin.run(true);
     assert.match(reopened.notices.at(-1), /Pushed/);
     assert.equal((await git("rev-parse", "HEAD")).trim(), sha);
     assert.equal((await remote("rev-parse", "reading/main")).trim(), sha);
     assert.equal(await remote("show", "reading/main:Paper.md"), "selected");
-    assert.equal(pushCalls.length, 2);
-});
 
-test("empty staging never publishes unrelated local commits, and a rejected commit never pushes", async t => {
-    const {plugin, provider, git, remote, file, pushCalls, notices} = await checkout(t);
-    const base = (await git("rev-parse", "HEAD")).trim();
-    await file("Paper.md", "manual commit");
-    await git("commit", "-am", "Local only");
-    await plugin.run(true);
-    assert.match(notices.at(-1), /Nothing staged/);
-    await file("Paper.md", "to review");
-    await git("add", "--", "Paper.md");
-    provider.gitManager.git.commit = async () => {throw new Error("commit hook failed");};
-    await plugin.run(true);
-    assert.match(notices.at(-1), /commit hook failed/);
-    assert.equal(pushCalls.length, 0);
-    assert.equal((await remote("rev-parse", "reading/main")).trim(), base);
-});
-
-test("a phone push is preserved when Sync's commit is rejected as a non-fast-forward", async t => {
-    const {plugin, git, remote, file, notices} = await checkout(t);
-    await git("checkout", "-b", "phone");
-    await file("Phone.md", "on the phone");
-    await git("add", "--", "Phone.md");
-    await git("commit", "-m", "From phone");
-    await git("push", "origin", "phone:refs/heads/reading/main");
-    const phone = (await git("rev-parse", "HEAD")).trim();
-    await git("checkout", "main");
-    await file("Paper.md", "Mac edit");
-    await git("add", "--", "Paper.md");
-    await plugin.run(true);
-    assert.match(notices.at(-1), /remote rejected the push/);
-    assert.equal((await remote("rev-parse", "reading/main")).trim(), phone);
-    assert.equal(await remote("show", "reading/main:Phone.md"), "on the phone");
-    assert.equal(await git("show", "HEAD:Paper.md"), "Mac edit");
-});
-
-test("a pending commit will not be retried to a repointed remote of the same name", async t => {
-    const {plugin, git, remote, file, upstream, notices, pushCalls} = await checkout(t);
-    await file("Paper.md", "selected");
-    await git("add", "--", "Paper.md");
+    await git("add", "Paper.md");
     await rename(upstream, upstream + ".offline");
     try { await plugin.run(true); } finally { await rename(upstream + ".offline", upstream); }
-    const other = upstream + ".different";
+    const other = upstream + ".other";
     await git("clone", "--bare", upstream, other);
     await git("remote", "set-url", "--push", "origin", other);
     await plugin.run(true);
     assert.match(notices.at(-1), /upstream changed/);
-    assert.equal(pushCalls.length, 1);
-    assert.equal(await git("--git-dir=" + other, "rev-parse", "reading/main"), await remote("rev-parse", "reading/main"));
+    assert.equal((await git("--git-dir=" + other, "rev-parse", "reading/main")).trim(), sha);
 });
 
-test("repeated Sync clicks while Git is busy run one operation after staging finishes", async t => {
-    const {plugin, provider, file, git, pushCalls} = await checkout(t);
-    const tasks = [];
-    provider.promiseQueue.addTask = task => tasks.push(task);
-    await file("Paper.md", "new text");
-    const first = plugin.run(true);
-    await new Promise(resolve => setImmediate(resolve));
-    const second = plugin.run(true);
-    await new Promise(resolve => setImmediate(resolve));
-    await git("add", "--", "Paper.md");
-    for (const task of tasks) await task();
-    await Promise.all([first, second]);
-    assert.equal(pushCalls.length, 1);
+test("empty staging and a failed commit never publish unrelated local commits", async t => {
+    const {plugin, git, remote, file, notices, repo} = await checkout(t);
+    const base = await repo.head();
+    await file("Paper.md", "local only");
+    await git("commit", "-am", "Local");
+    await plugin.run(true);
+    assert.match(notices.at(-1), /Nothing staged/);
+    await file("Paper.md", "candidate");
+    await plugin.perform("stage", "Paper.md");
+    repo.commit = async () => {throw new Error("commit hook failed");};
+    await plugin.run(true);
+    assert.match(notices.at(-1), /commit hook failed/);
+    assert.equal((await remote("rev-parse", "reading/main")).trim(), base);
+});
+
+test("overlapping phone and desktop edits can be resolved and pushed entirely in the built-in workflow", async t => {
+    const {plugin, git, remote, file, notices, repo} = await checkout(t);
+    await git("checkout", "-b", "phone");
+    await file("Paper.md", "phone revision\n");
+    await git("commit", "-am", "Phone");
+    await git("push", "origin", "phone:refs/heads/reading/main");
+    await git("checkout", "main");
+    await file("Paper.md", "Mac revision\n");
+    await plugin.perform("stage", "Paper.md");
+    await plugin.run(true);
+    assert.match(notices.at(-1), /Another device pushed first/);
+    assert.equal(await remote("show", "reading/main:Paper.md"), "phone revision\n");
+    await plugin.run(false);
+    assert.deepEqual(Array.from((await repo.status()).conflicted, x => x.path), ["Paper.md"]);
+    await plugin.perform("push");
+    assert.match(notices.at(-1), /Finish the merge/);
+    await file("Paper.md", "phone and Mac revisions\n");
+    await plugin.perform("stage", "Paper.md");
+    await plugin.perform("commit");
+    await plugin.perform("push");
+    assert.equal(await remote("show", "reading/main:Paper.md"), "phone and Mac revisions\n");
+    assert.equal((await git("show", "-s", "--format=%P")).trim().split(" ").length, 2);
+});
+
+test("preview, hunk stage and reverse work on literal names; a stale diff cannot stage a newer revision", async t => {
+    const {plugin, repo, git, file} = await checkout(t);
+    const path = ":(glob)中文 [draft].md";
+    const base = Array.from({length: 30}, (_, i) => "line " + i).join("\n") + "\n";
+    await file(path, base);
+    const newRow = (await repo.status()).unstaged.find(row => row.code === "?");
+    assert.equal(newRow.path, path);
+    assert.match(await repo.diff(path, "unstaged", "?"), /\+line 20/);
+    await plugin.perform("stage", path);
+    await plugin.perform("commit");
+    await file(path, base.replace("line 1\n", "first edit\n").replace("line 28", "last edit"));
+    const patch = await repo.diff(path, "unstaged");
+    assert.equal(patch.match(/^@@ /gm).length, 2);
+    await plugin.perform("hunk", path, "unstaged", patch, 0);
+    assert.match(await git("show", ":" + path), /first edit/);
+    assert.doesNotMatch(await git("show", ":" + path), /last edit/);
+    await assert.rejects(repo.applyHunk(path, "unstaged", patch, 1), /diff changed/);
+    const staged = await repo.diff(path, "staged");
+    await plugin.perform("hunk", path, "staged", staged, 0);
+    assert.equal(await git("show", ":" + path), base);
+    await plugin.perform("stage", path);
+    await plugin.perform("unstage", path);
+    assert.equal(await git("show", ":" + path), base);
+    await assert.rejects(async () => repo.stage("../outside.md"), /Invalid vault path/);
+});
+
+test("local note history reads an immutable revision offline without a GitHub token", async t => {
+    const {repo, file, plugin} = await checkout(t);
+    const head = await repo.head();
+    const rows = await repo.noteHistory("Paper.md", head, 1);
+    assert.equal(rows[0].sha, head);
+    assert.equal(rows[0].message, "Base");
+    assert.equal((await repo.noteHistory("Paper.md", head, 2)).length, 0);
+    await file("Paper.md", "next");
+    await plugin.perform("stage", "Paper.md");
+    await plugin.perform("commit");
+    const first = await repo.noteRevision("Paper.md", head);
+    assert.equal(first.size, 5);
+    assert.equal(new TextDecoder().decode(await repo.readBlob(first.sha)), "base\n");
+    assert.equal(await repo.noteRevision("absent.md", head), null);
+});
+
+test("only the explicit whole-checkout command includes all working files", async t => {
+    const {plugin, file, remote} = await checkout(t);
+    await file("Paper.md", "one");
+    await file("Two.md", "two");
+    await plugin.perform("all");
+    assert.equal(await remote("show", "reading/main:Two.md"), "two");
+    assert.equal(await remote("show", "reading/main:Paper.md"), "one");
+});
+
+test("overlapping sync clicks create just one commit and push", async t => {
+    const {plugin, file, remote, git, repo} = await checkout(t);
+    await file("Paper.md", "one");
+    await plugin.perform("stage", "Paper.md");
+    let count = 0;
+    const push = repo.push.bind(repo);
+    repo.push = (...args) => {count++; return push(...args);};
+    await Promise.all([plugin.run(true), plugin.run(true)]);
+    assert.equal(count, 1);
     assert.equal((await git("rev-list", "--count", "HEAD")).trim(), "2");
+    assert.equal(await remote("show", "reading/main:Paper.md"), "one");
 });
 
-test("an unavailable Git integration leaves the checkout and the GitHub branch alone", async () => {
-    for (const missing of [{installed: false}, {checkout: false}]) {
-        const {plugin, commands, notices} = device(missing);
-        await plugin.run(true);
-        assert.equal(commands.length, 0);
-        assert.match(notices[0], /Enable the Git|Git checkout/);
-    }
-});
-
-test("mobile and opted-out desktops use direct sync and distinguish a completed check with conflicts", async () => {
-    for (const options of [{mobile: true}, {enabled: false}]) {
-        const {plugin, commands, storage} = device(options);
+test("mobile and existing API users keep their connections and never ask for a local repository", async t => {
+    const {folder} = await checkout(t);
+    for (const mobile of [true, false]) {
+        const storage = new Map([["vault-branch-sync.connection.v1", {repository: "me/vault"}]]);
+        const {plugin} = await device(folder, {mobile, storage});
         assert.equal(plugin.usesDesktopGit(), false);
-        await plugin.run(false, true);
-        assert.equal(commands.length, 0);
-        storage.set("vault-branch-sync.last-sync", {lastSuccess: null, received: 0, sent: 0, deferred: 1});
-        assert.match(plugin.statusText(), /reached GitHub.*conflicts to review 1/);
+        assert.equal(plugin.connection().repository, "me/vault");
     }
+    const {plugin} = await device(folder, {mobile: true, storage: new Map([["vault-branch-sync.desktop-git", true]])});
+    await plugin.run(false, true);
+    assert.equal(plugin.usesDesktopGit(), false);
+});
+
+test("a 1.4 desktop installation imports its local settings once and works after Git plugin removal", async t => {
+    const {folder, file, git} = await checkout(t);
+    const storage = new Map([["vault-branch-sync.desktop-git", true]]);
+    const {plugin, notices} = await device(folder, {storage, legacy: {autoPullOnBoot: true, commitMessage: "Notes {{date}}", disablePush: true}});
+    assert.equal(plugin.usesDesktopGit(), true);
+    assert.equal(plugin.gitPrefs.pullOnOpen, true);
+    await file("Paper.md", "changed");
+    await plugin.perform("stage", "Paper.md");
+    await plugin.run(true);
+    assert.match(notices.at(-1), /Pushing is disabled/);
+    const reopened = await device(folder, {storage});
+    reopened.plugin.setGitPref("disablePush", false);
+    await reopened.plugin.run(true);
+    assert.equal((await git("log", "-1", "--format=%s")).trim(), "Notes 2026-11-29");
+});
+
+test("startup pull fast-forwards a clean checkout and skips in-progress edits", async t => {
+    const {plugin, git, file, folder} = await checkout(t);
+    await git("checkout", "-b", "phone");
+    await file("Phone.md", "from phone\n");
+    await git("add", "Phone.md"); await git("commit", "-m", "phone");
+    await git("push", "origin", "phone:refs/heads/reading/main");
+    await git("checkout", "main");
+    await file("Paper.md", "still editing\n");
+    await plugin.perform("startup");
+    await assert.rejects(access(join(folder, "Phone.md")));
+    assert.equal(await readFile(join(folder, "Paper.md"), "utf8"), "still editing\n");
+    await file("Paper.md", "base\n");
+    await plugin.perform("startup");
+    assert.equal(await readFile(join(folder, "Phone.md"), "utf8"), "from phone\n");
 });

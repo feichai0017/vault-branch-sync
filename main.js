@@ -548,7 +548,7 @@ __export(plugin_exports, {
   default: () => VaultBranchSync
 });
 module.exports = __toCommonJS(plugin_exports);
-var import_obsidian3 = require("obsidian");
+var import_obsidian4 = require("obsidian");
 
 // src/review.js
 var import_obsidian = require("obsidian");
@@ -697,7 +697,10 @@ var SyncReview = class extends import_obsidian.Modal {
       const section = el.createEl("details");
       section.createEl("summary", { text: t("Receive from GitHub", "\u4ECE GitHub \u63A5\u6536") + " (" + this.plan.incoming.length + ")" });
       const list = section.createEl("ul");
-      for (const change of this.plan.incoming) list.createEl("li", { text: editLabel(change.before, change.there) + " \xB7 " + change.path });
+      for (const change of this.plan.incoming) {
+        const row = list.createEl("li", { text: editLabel(change.before, change.there) + " \xB7 " + change.path });
+        this.showComparison(row, change);
+      }
     }
     if (this.plan.outgoing.length) this.showOutgoing(el);
     if (this.plan.conflicts.length) {
@@ -765,7 +768,8 @@ var SyncReview = class extends import_obsidian.Modal {
     };
     new import_obsidian.Setting(el).setName(t("Commit to GitHub", "\u63D0\u4EA4\u5230 GitHub")).setHeading().addButton((b) => b.setButtonText(t("Select all", "\u5168\u9009")).onClick(() => setAll(true))).addButton((b) => b.setButtonText(t("Clear selection", "\u6E05\u7A7A\u9009\u62E9")).onClick(() => setAll(false)));
     for (const change of this.plan.outgoing) {
-      new import_obsidian.Setting(el).setName(change.path).setDesc(editLabel(change.before, change.here)).addToggle((toggle) => {
+      const group = el.createDiv();
+      new import_obsidian.Setting(group).setName(change.path).setDesc(editLabel(change.before, change.here)).addToggle((toggle) => {
         toggles.set(change.path, toggle);
         toggle.setValue(false).onChange((value) => {
           if (value) this.selected.add(change.path);
@@ -775,6 +779,7 @@ var SyncReview = class extends import_obsidian.Modal {
         });
         toggle.toggleEl.setAttribute("aria-label", t("Commit ", "\u63D0\u4EA4 ") + change.path);
       });
+      this.showComparison(group, change);
     }
   }
   showConflict(el, change) {
@@ -826,6 +831,9 @@ var SyncReview = class extends import_obsidian.Modal {
         });
       }
     }
+    this.showComparison(group, change);
+  }
+  showComparison(group, change) {
     if (!isMarkdownNote(change.path)) return;
     const details = group.createEl("details");
     details.createEl("summary", { text: t("Compare paragraphs", "\u6BD4\u8F83\u6BB5\u843D") });
@@ -853,73 +861,333 @@ var SyncReview = class extends import_obsidian.Modal {
 
 // src/desktop-git.js
 var pendingPrefix = "vault-branch-sync.pending-push.v1.";
-async function syncStaged(app, provider) {
-  const manager = provider.gitManager, git = manager?.git;
-  if (!git?.raw || !git.commit || !manager.status || !manager.formatCommitMessage) {
-    throw new Error(t(
-      "Desktop Git is not ready. Open Git's Source Control and try again.",
-      "\u684C\u9762 Git \u5C1A\u672A\u5C31\u7EEA\uFF0C\u8BF7\u5148\u6253\u5F00 Git \u66F4\u6539\u9762\u677F\u518D\u8BD5\u3002"
-    ));
-  }
-  const changes = await manager.status();
-  if (changes.conflicted.length || changes.conflictedOutsideVault) {
-    throw new Error(t("Resolve the Git conflicts before syncing staged changes.", "\u8BF7\u5148\u5728 Git \u9762\u677F\u89E3\u51B3\u5408\u5E76\u51B2\u7A81\uFF0C\u518D\u540C\u6B65\u6682\u5B58\u5185\u5BB9\u3002"));
-  }
-  if (changes.stagedOutsideVault) {
-    throw new Error(t(
-      "Files outside this vault are also staged. Review the Git staging area before syncing.",
-      "\u6682\u5B58\u533A\u91CC\u8FD8\u6709\u5E93\u5916\u6587\u4EF6\uFF0C\u8BF7\u5148\u5728 Git \u4E2D\u6838\u5BF9\u8981\u63D0\u4EA4\u7684\u8303\u56F4\u3002"
-    ));
-  }
-  let branch;
-  try {
-    branch = (await git.raw(["symbolic-ref", "--quiet", "HEAD"])).trim();
-  } catch {
-    throw new Error(t("Check out a local Git branch before syncing.", "\u8BF7\u5148\u5728 Git \u9762\u677F\u5207\u6362\u5230\u672C\u5730\u5206\u652F\u3002"));
-  }
-  const key = pendingPrefix + branch;
-  const pending = app.loadLocalStorage(key);
-  const staged = changes.staged.length > 0;
-  if (!staged && !pending) return t("Nothing staged. Use + in Git to select files or hunks.", "\u6682\u5B58\u533A\u4E3A\u7A7A\u3002\u5728 Git \u9762\u677F\u70B9 + \u9009\u6587\u4EF6\uFF0C\u6216\u5728\u7F16\u8F91\u5668\u91CC\u6682\u5B58\u67D0\u4E00\u6BB5\u3002");
-  const upstream = await git.raw(["for-each-ref", "--format=%(upstream:remotename)%00%(upstream:remoteref)", branch]);
-  const [remote, ref] = upstream.trimEnd().split("\0");
-  if (!remote || remote === "." || remote.startsWith("-") || !ref?.startsWith("refs/heads/")) {
-    throw new Error(t("Set an upstream remote branch in Git before syncing.", "\u8BF7\u5148\u7ED9\u5F53\u524D Git \u5206\u652F\u8BBE\u7F6E\u8981\u63A8\u9001\u7684\u8FDC\u7AEF\u8DDF\u8E2A\u5206\u652F\u3002"));
-  }
-  if (provider.settings.disablePush) {
-    throw new Error(t("Pushing is disabled in the Git plugin settings.", "Git \u63D2\u4EF6\u8BBE\u7F6E\u5DF2\u7981\u7528\u63A8\u9001\u3002"));
-  }
+async function syncStaged(app, git, message) {
+  const changes = await git.status();
+  if (changes.conflicted.length) throw new Error(t("Resolve the conflicts in the changes panel first.", "\u8BF7\u5148\u5728\u66F4\u6539\u9762\u677F\u89E3\u51B3\u5408\u5E76\u51B2\u7A81\u3002"));
+  const branch = (await git.raw(["symbolic-ref", "--quiet", "HEAD"])).trim();
+  const key = pendingPrefix + branch, pending = app.loadLocalStorage(key);
+  const staged = changes.staged.length > 0 || await git.hasRef("MERGE_HEAD");
+  if (!staged && !pending) return t("Nothing staged. Use + in the changes panel.", "\u6682\u5B58\u533A\u4E3A\u7A7A\uFF0C\u8BF7\u5148\u5728\u66F4\u6539\u9762\u677F\u70B9 +\u3002");
+  const upstream = await git.upstream();
+  if (upstream.branch !== branch) throw new Error(t("The active branch changed. Review it again.", "\u5F53\u524D\u5206\u652F\u5DF2\u5207\u6362\uFF0C\u8BF7\u91CD\u65B0\u6838\u5BF9\u3002"));
+  const { remote, ref } = upstream;
   const urls = await git.raw(["remote", "get-url", "--push", "--all", "--", remote]);
   const destination = await blobOid(new TextEncoder().encode(urls.trimEnd()));
   let sha;
   if (staged) {
-    const message = await manager.formatCommitMessage(provider.settings.commitMessage || t("Sync staged vault changes", "\u540C\u6B65\u5DF2\u6682\u5B58\u7684\u7B14\u8BB0"));
-    const result = await git.commit(message);
-    if (!result.commit) throw new Error(t("Git did not create a commit. Check the staging area.", "Git \u6CA1\u6709\u521B\u5EFA\u63D0\u4EA4\uFF0C\u8BF7\u68C0\u67E5\u6682\u5B58\u533A\u3002"));
-    sha = (await git.raw(["rev-parse", "--verify", result.commit + "^{commit}"])).trim();
+    sha = await git.commit(message);
     app.saveLocalStorage(key, { remote, ref, sha, destination });
-    app.workspace.trigger("obsidian-git:head-change");
-  } else {
-    sha = pending.sha;
-  }
+  } else sha = pending.sha;
   const tip = (await git.raw(["rev-parse", "--verify", branch])).trim();
   if (tip !== sha || !staged && (pending.remote !== remote || pending.ref !== ref || pending.destination !== destination)) {
     app.saveLocalStorage(key, null);
-    throw new Error(t(
-      "The branch or its upstream changed. Review the local commits in Git and use Push.",
-      "\u5206\u652F\u6216\u4E0A\u6E38\u5DF2\u6539\u53D8\uFF0C\u8BF7\u5148\u5728 Git \u9762\u677F\u6838\u5BF9\u672C\u5730\u63D0\u4EA4\uFF0C\u518D\u70B9 Push\u3002"
-    ));
+    throw new Error(t("The branch or its upstream changed. Review the local commits and use Push.", "\u5206\u652F\u6216\u4E0A\u6E38\u5DF2\u6539\u53D8\uFF0C\u8BF7\u6838\u5BF9\u672C\u5730\u63D0\u4EA4\uFF0C\u518D\u70B9\u300C\u63A8\u9001\u300D\u3002"));
   }
   try {
-    await git.raw(["push", "--no-follow-tags", "--recurse-submodules=no", remote, sha + ":" + ref]);
+    await git.push(remote, ref, sha);
   } catch (error) {
     const divergence = /non-fast-forward|fetch first|\[rejected\]/i.test(error.message);
-    throw new Error(t("Local commit ", "\u672C\u5730\u63D0\u4EA4 ") + sha.slice(0, 7) + (divergence ? t(" was kept. The remote rejected the push. Fetch and review the branch in Git before pushing.", " \u5DF2\u4FDD\u7559\u3002\u8FDC\u7AEF\u62D2\u7EDD\u4E86\u63A8\u9001\uFF0C\u8BF7\u5728 Git \u9762\u677F\u83B7\u53D6\u5E76\u6838\u5BF9\u8FDC\u7AEF\u6539\u52A8\u540E\u518D\u63A8\u9001\u3002") : t(" was kept. Check the network and Git access, then click Sync to retry.", " \u5DF2\u4FDD\u7559\u3002\u68C0\u67E5\u7F51\u7EDC\u548C Git \u8BBF\u95EE\u6743\u9650\u540E\uFF0C\u518D\u70B9 Sync \u53EF\u91CD\u8BD5\u3002")));
+    throw new Error(t("Local commit ", "\u672C\u5730\u63D0\u4EA4 ") + sha.slice(0, 7) + (divergence ? t(" was kept. Another device pushed first. Pull in the changes panel, resolve any conflicts, then use Push.", " \u5DF2\u4FDD\u7559\u3002\u53E6\u4E00\u53F0\u8BBE\u5907\u5DF2\u63A8\u9001\uFF0C\u8BF7\u5728\u66F4\u6539\u9762\u677F\u62C9\u53D6\uFF0C\u5904\u7406\u51B2\u7A81\u540E\u70B9\u300C\u63A8\u9001\u300D\u3002") : t(" was kept. Check Git access and the network, then click Sync to retry.", " \u5DF2\u4FDD\u7559\u3002\u8BF7\u68C0\u67E5\u7F51\u7EDC\u4E0E Git \u8FDE\u63A5\uFF0C\u518D\u70B9 Sync \u91CD\u8BD5\u3002")));
   }
   app.saveLocalStorage(key, null);
-  app.workspace.trigger("obsidian-git:refs-changed");
   return t("Pushed ", "\u5DF2\u63A8\u9001 ") + sha.slice(0, 7) + " \u2192 " + remote + "/" + ref.slice("refs/heads/".length);
 }
+async function pushCurrent(app, git) {
+  if ((await git.status()).conflicted.length || await git.hasRef("MERGE_HEAD")) {
+    throw new Error(t("Finish the merge commit before pushing.", "\u8BF7\u5148\u5B8C\u6210\u5408\u5E76\u63D0\u4EA4\uFF0C\u518D\u63A8\u9001\u3002"));
+  }
+  const { branch, remote, ref } = await git.upstream();
+  const sha = (await git.raw(["rev-parse", "--verify", branch])).trim();
+  await git.push(remote, ref, sha);
+  app.saveLocalStorage(pendingPrefix + branch, null);
+  return t("Pushed ", "\u5DF2\u63A8\u9001 ") + sha.slice(0, 7) + " \u2192 " + remote + "/" + ref.slice("refs/heads/".length);
+}
+
+// src/native-git.js
+var conflicts = /* @__PURE__ */ new Set(["DD", "AU", "UD", "UA", "DU", "AA", "UU"]);
+var previewLimit = 1024 * 1024;
+function vaultPath(path) {
+  if (typeof path !== "string" || !path || path.includes("\0") || /^(?:\/|[a-z]:[\\/])/i.test(path) || path.split(/[\\/]/).some((part) => part === ".." || part.toLowerCase() === ".git")) {
+    throw new Error(t("Invalid vault path.", "\u65E0\u6548\u7684\u7B14\u8BB0\u5E93\u8DEF\u5F84\u3002"));
+  }
+  return path;
+}
+function patchHunks(patch) {
+  const start = patch.search(/^@@ /m);
+  if (start < 0 || /^(?:new file mode|deleted file mode|old mode|new mode) /m.test(patch.slice(0, start)) || patch.includes("\uFFFD") || patch.includes("\0")) return [];
+  return patch.slice(start).split(/(?=^@@ )/m).map((body) => ({ body, patch: patch.slice(0, start) + body }));
+}
+var VaultGit = class {
+  constructor(root) {
+    this.root = root;
+  }
+  raw(args, options = {}) {
+    const { execFile } = require("child_process");
+    return new Promise((resolve, reject) => {
+      const proc = execFile("git", ["--no-pager", "--literal-pathspecs", ...args], {
+        cwd: this.root,
+        windowsHide: true,
+        timeout: 12e4,
+        encoding: options.binary ? "buffer" : "utf8",
+        maxBuffer: options.limit || 16 * 1024 * 1024,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", GIT_MERGE_AUTOEDIT: "no" }
+      }, (err, stdout, stderr) => {
+        if (!err || err.code === options.allowedCode && options.allowedCode !== void 0) return resolve(stdout);
+        let message = String(stderr || "").trim().replace(/(https?:\/\/)[^/\s@]+@/gi, "$1");
+        if (err.code === "ENOENT") message = t("Install Git and reopen Obsidian.", "\u8BF7\u5148\u5B89\u88C5\u7CFB\u7EDF Git\uFF0C\u518D\u6253\u5F00 Obsidian\u3002");
+        if (err.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") message = t("Too large to display. You can still stage the whole file.", "\u5185\u5BB9\u8FC7\u5927\uFF0C\u65E0\u6CD5\u663E\u793A\u3002\u4ECD\u53EF\u6682\u5B58\u6574\u4E2A\u6587\u4EF6\u3002");
+        const problem = new Error(message.slice(-1500) || t("Git did not complete this operation.", "Git \u672A\u80FD\u5B8C\u6210\u64CD\u4F5C\u3002"));
+        problem.code = err.code;
+        reject(problem);
+      });
+      proc.stdin.on("error", () => {
+      });
+      proc.stdin.end(options.input);
+    });
+  }
+  async verifyRoot() {
+    const prefix = await this.raw(["rev-parse", "--show-prefix"]);
+    const inside = await this.raw(["rev-parse", "--is-inside-work-tree"]);
+    if (prefix.replace(/\r?\n$/, "") !== "" || inside.trim() !== "true") {
+      throw new Error(t("Open the root of a Git checkout as the vault.", "\u8BF7\u628A Git \u5DE5\u4F5C\u533A\u7684\u6839\u76EE\u5F55\u4F5C\u4E3A\u7B14\u8BB0\u5E93\u6253\u5F00\u3002"));
+    }
+  }
+  async status() {
+    const output = await this.raw(["status", "--porcelain=v1", "-z", "--branch", "--no-renames", "--untracked-files=all"]);
+    const result = { branch: "", staged: [], unstaged: [], conflicted: [] };
+    for (const line of output.split("\0")) {
+      if (!line) continue;
+      if (line.startsWith("## ")) {
+        result.branch = line.slice(3);
+        continue;
+      }
+      const xy = line.slice(0, 2), path = line.slice(3);
+      if (conflicts.has(xy)) result.conflicted.push({ path, code: xy });
+      else {
+        if (xy[0] !== " " && xy[0] !== "?") result.staged.push({ path, code: xy[0] });
+        if (xy[1] !== " ") result.unstaged.push({ path, code: xy[1] });
+      }
+    }
+    return result;
+  }
+  async hasRef(ref) {
+    try {
+      await this.raw(["rev-parse", "--verify", "--quiet", ref]);
+      return true;
+    } catch (error) {
+      if (error.code === 1) return false;
+      throw error;
+    }
+  }
+  stage(path) {
+    return this.raw(["add", "-A", "--", vaultPath(path)]);
+  }
+  async unstage(path) {
+    vaultPath(path);
+    if (await this.hasRef("HEAD")) return this.raw(["restore", "--staged", "--", path]);
+    return this.raw(["rm", "--cached", "-f", "--", path]);
+  }
+  async diff(path, group, code) {
+    vaultPath(path);
+    const args = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--submodule=short"];
+    if (group === "unstaged" && code === "?") {
+      return this.raw([...args, "--no-index", "--", "/dev/null", path], { allowedCode: 1, limit: previewLimit });
+    }
+    if (group === "staged") args.push("--cached");
+    return this.raw([...args, "--", path], { limit: previewLimit });
+  }
+  async applyHunk(path, group, reviewed, which) {
+    const current = await this.diff(path, group);
+    const hunk = current === reviewed && patchHunks(current)[which];
+    if (!hunk) throw new Error(t("This diff changed. Review it again.", "\u8FD9\u4EFD\u5DEE\u5F02\u5DF2\u7ECF\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u67E5\u770B\u3002"));
+    const args = ["apply", "--cached", "--whitespace=nowarn"];
+    if (group === "staged") args.push("--reverse");
+    await this.raw([...args, "-"], { input: hunk.patch });
+  }
+  async commit(message) {
+    await this.raw(["commit", "-m", message]);
+    return (await this.raw(["rev-parse", "--verify", "HEAD^{commit}"])).trim();
+  }
+  async upstream() {
+    const branch = (await this.raw(["symbolic-ref", "--quiet", "HEAD"])).trim();
+    const data = await this.raw(["for-each-ref", "--format=%(upstream:remotename)%00%(upstream:remoteref)", branch]);
+    const [remote, ref] = data.trimEnd().split("\0");
+    if (!remote || remote === "." || remote.startsWith("-") || !ref?.startsWith("refs/heads/")) {
+      throw new Error(t("Set an upstream remote branch before syncing.", "\u8BF7\u5148\u7ED9\u5F53\u524D Git \u5206\u652F\u8BBE\u7F6E\u8FDC\u7AEF\u8DDF\u8E2A\u5206\u652F\u3002"));
+    }
+    return { branch, remote, ref };
+  }
+  pull(fastForwardOnly = false) {
+    return this.raw(["pull", "--no-rebase", "--no-autostash", "--no-edit", ...fastForwardOnly ? ["--ff-only"] : []]);
+  }
+  push(remote, ref, sha) {
+    return this.raw(["push", "--no-follow-tags", "--recurse-submodules=no", remote, sha + ":" + ref]);
+  }
+  async head() {
+    return await this.hasRef("HEAD") ? (await this.raw(["rev-parse", "HEAD"])).trim() : null;
+  }
+  async noteHistory(path, head, page) {
+    const log = await this.raw(["log", "-z", "--format=%H%x00%aI%x00%s", "--skip=" + (page - 1) * 20, "-n", "20", head, "--", vaultPath(path)]);
+    const values = log.split("\0"), rows = [];
+    for (let i = 0; i + 2 < values.length; i += 3) rows.push({ sha: values[i], date: values[i + 1], message: values[i + 2] });
+    return rows;
+  }
+  async noteRevision(path, sha) {
+    const entry = await this.raw(["ls-tree", "-l", "-z", sha, "--", vaultPath(path)]);
+    const match = /^(100644|100755) blob ([a-f\d]+)\s+(\d+)\t/.exec(entry);
+    if (entry && !match) throw new Error(t("This revision is not a regular file.", "\u8FD9\u4E2A\u7248\u672C\u7684\u8DEF\u5F84\u4E0D\u662F\u666E\u901A\u6587\u4EF6\u3002"));
+    return match ? { sha: match[2], size: Number(match[3]) } : null;
+  }
+  async readBlob(sha) {
+    const bytes = await this.raw(["cat-file", "blob", sha], { binary: true, limit: 100 * 1024 * 1024 });
+    return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+  }
+};
+
+// src/changes-view.js
+var import_obsidian2 = require("obsidian");
+var changesViewType = "vault-branch-sync-changes";
+function action(parent2, title, callback, icon) {
+  const button = parent2.createEl("button", { text: icon ? "" : title, attr: { type: "button", "aria-label": title } });
+  if (icon) {
+    button.addClass("clickable-icon");
+    (0, import_obsidian2.setIcon)(button, icon);
+    (0, import_obsidian2.setTooltip)(button, title);
+  }
+  button.addEventListener("click", callback);
+  return button;
+}
+var ChangesView = class extends import_obsidian2.ItemView {
+  constructor(leaf, plugin) {
+    super(leaf);
+    this.plugin = plugin;
+    this.request = 0;
+  }
+  getViewType() {
+    return changesViewType;
+  }
+  getDisplayText() {
+    return t("Vault changes", "\u7B14\u8BB0\u66F4\u6539");
+  }
+  getIcon() {
+    return "git-pull-request";
+  }
+  async onOpen() {
+    this.contentEl.addClass("vbs-changes");
+    const bar = this.contentEl.createDiv({ cls: "vbs-actions" });
+    action(bar, t("Pull", "\u62C9\u53D6"), () => this.plugin.run(false));
+    action(bar, "Sync", () => this.plugin.run(true)).addClass("mod-cta");
+    action(bar, t("Commit staged locally", "\u4EC5\u63D0\u4EA4\u6682\u5B58"), () => this.plugin.perform("commit"));
+    action(bar, t("Push local commits", "\u63A8\u9001\u672C\u5730\u63D0\u4EA4"), () => this.plugin.perform("push"));
+    action(bar, t("Refresh", "\u5237\u65B0"), () => this.refresh(), "refresh-cw");
+    this.branch = this.contentEl.createDiv({ cls: "vbs-branch" });
+    this.list = this.contentEl.createDiv();
+    this.detail = this.contentEl.createDiv({ cls: "vbs-detail" });
+    const win = this.contentEl.ownerDocument.defaultView;
+    const schedule = () => {
+      win.clearTimeout(this.timer);
+      this.timer = win.setTimeout(() => this.refresh(), 220);
+    };
+    for (const event of ["modify", "create", "delete", "rename"]) this.registerEvent(this.app.vault.on(event, schedule));
+    this.registerDomEvent(win, "focus", schedule);
+    this.register(() => win.clearTimeout(this.timer));
+    await this.refresh();
+  }
+  async onClose() {
+    this.request++;
+    this.list = null;
+  }
+  select(path, group) {
+    this.selection = { path, group };
+    return this.refresh();
+  }
+  async refresh() {
+    if (!this.list) return;
+    const request = ++this.request;
+    const plugin = this.plugin;
+    if (!plugin.usesDesktopGit()) {
+      this.branch.setText(t("Enable the desktop checkout in settings to review the Git index.", "\u8BF7\u5728\u8BBE\u7F6E\u4E2D\u542F\u7528\u672C\u5730 Git \u5DE5\u4F5C\u533A\u3002"));
+      this.list.empty();
+      this.detail.empty();
+      return;
+    }
+    try {
+      const repo = await plugin.desktop();
+      const status = await repo.status();
+      if (request !== this.request) return;
+      this.branch.setText(status.branch);
+      const groups = [
+        ["conflicted", t("Conflicts", "\u51B2\u7A81")],
+        ["staged", t("Staged", "\u5DF2\u6682\u5B58")],
+        ["unstaged", t("Changes", "\u672A\u6682\u5B58")]
+      ];
+      this.list.empty();
+      this.detail.empty();
+      let selected;
+      for (const [group2, title] of groups) {
+        const entries = status[group2];
+        if (!entries.length) continue;
+        this.list.createEl("h4", { text: title + " \xB7 " + entries.length });
+        for (const entry of entries) {
+          const row = this.list.createDiv({ cls: "vbs-file" });
+          const path = action(row, entry.path, () => this.select(entry.path, group2));
+          path.addClass("vbs-path");
+          path.title = entry.path;
+          row.createEl("small", { text: entry.code });
+          const staged = group2 === "staged";
+          const label = staged ? t("Unstage file", "\u53D6\u6D88\u6682\u5B58") : group2 === "conflicted" ? t("Mark resolved", "\u6807\u8BB0\u5DF2\u89E3\u51B3") : t("Stage file", "\u6682\u5B58\u6587\u4EF6");
+          action(row, label + " \xB7 " + entry.path, () => plugin.perform(staged ? "unstage" : "stage", entry.path), staged ? "minus" : "plus");
+          if (this.selection?.path === entry.path && this.selection.group === group2) {
+            selected = entry;
+            row.addClass("is-selected");
+          }
+        }
+      }
+      if (!status.staged.length && !status.unstaged.length && !status.conflicted.length) {
+        this.list.createEl("p", { text: t("Working tree clean.", "\u5DE5\u4F5C\u533A\u5E72\u51C0\u3002") });
+      }
+      if (!selected) return;
+      const { group } = this.selection;
+      const patch = await repo.diff(selected.path, group, selected.code);
+      if (request !== this.request) return;
+      this.detail.createEl("h4", { text: selected.path });
+      if (group === "conflicted") {
+        const file = this.app.vault.getFileByPath(selected.path);
+        if (file) action(this.detail, t("Open to resolve conflict", "\u6253\u5F00\u6587\u4EF6\u5904\u7406\u51B2\u7A81"), () => this.app.workspace.getLeaf("tab").openFile(file));
+      }
+      const hunks = group === "conflicted" || selected.code === "?" ? [] : patchHunks(patch);
+      let remainingLines = 1600;
+      const display = (text) => {
+        const lines = text.trimEnd().split("\n");
+        const pre = this.detail.createEl("pre", { cls: "vbs-diff" });
+        for (const line of lines.slice(0, remainingLines)) {
+          const cls = line.startsWith("@@") ? "vbs-range" : line.startsWith("+") ? "vbs-add" : line.startsWith("-") ? "vbs-remove" : "";
+          pre.createSpan({ cls, text: line + "\n" });
+        }
+        remainingLines -= lines.length;
+      };
+      if (!hunks.length) display(patch || t("No text diff available.", "\u6CA1\u6709\u53EF\u663E\u793A\u7684\u6587\u672C\u5DEE\u5F02\u3002"));
+      for (const [index, hunk] of hunks.entries()) {
+        if (remainingLines <= 0) {
+          remainingLines = -1;
+          break;
+        }
+        if (hunk.body.trimEnd().split("\n").length <= remainingLines) action(
+          this.detail,
+          group === "staged" ? t("Unstage hunk", "\u53D6\u6D88\u6682\u5B58\u8FD9\u6BB5") : t("Stage hunk", "\u6682\u5B58\u8FD9\u6BB5"),
+          () => plugin.perform("hunk", selected.path, group, patch, index)
+        );
+        display(hunk.body);
+      }
+      if (remainingLines < 0) this.detail.createEl("p", { text: t("Showing the first 1,600 lines. You can stage the entire file from the list.", "\u5DF2\u663E\u793A\u524D 1,600 \u884C\uFF0C\u53EF\u5728\u5217\u8868\u4E2D\u6682\u5B58\u6574\u4E2A\u6587\u4EF6\u3002") });
+    } catch (error) {
+      if (request === this.request) {
+        this.detail.empty();
+        this.detail.createEl("p", { text: error.message });
+      }
+    }
+  }
+};
 
 // src/attachments.js
 var picture = /\.(?:svg|png|jpe?g|webp|gif|bmp|avif|heic|tiff?)$/i;
@@ -950,7 +1218,7 @@ function relatedFigures(note, eligible, metadata, resolve, isDrawing) {
 }
 
 // src/history-modal.js
-var import_obsidian2 = require("obsidian");
+var import_obsidian3 = require("obsidian");
 
 // src/history.js
 async function restoreCopy(vault, originalPath, commit, bytes) {
@@ -968,17 +1236,18 @@ async function restoreCopy(vault, originalPath, commit, bytes) {
 }
 
 // src/history-modal.js
-var NoteHistory = class extends import_obsidian2.Modal {
-  constructor(app, file, api) {
+var NoteHistory = class extends import_obsidian3.Modal {
+  constructor(app, file, api, title = t("GitHub note history", "\u5355\u7BC7 GitHub \u5386\u53F2")) {
     super(app);
     this.path = file.path;
     this.api = api;
+    this.historyTitle = title;
     this.previewRequest = 0;
     this.page = 0;
   }
   onOpen() {
     this.historyOpen = true;
-    this.setTitle(t("GitHub note history", "\u5355\u7BC7 GitHub \u5386\u53F2"));
+    this.setTitle(this.historyTitle);
     this.contentEl.createEl("p", { text: this.path });
     this.list = this.contentEl.createDiv();
     this.more = this.contentEl.createEl("button", { text: t("Load older versions", "\u52A0\u8F7D\u66F4\u65E9\u7684\u7248\u672C") });
@@ -990,7 +1259,7 @@ var NoteHistory = class extends import_obsidian2.Modal {
     this.more.disabled = true;
     try {
       if (!this.head) {
-        await this.api.repository();
+        await this.api.repository?.();
         this.head = await this.api.head();
       }
       const rows = this.head ? await this.api.noteHistory(this.path, this.head, this.page + 1) : [];
@@ -998,11 +1267,11 @@ var NoteHistory = class extends import_obsidian2.Modal {
       if (!this.page && !rows.length) this.list.setText(t("No commits for this path on this branch.", "\u6B64\u5206\u652F\u8FD8\u6CA1\u6709\u8FD9\u4E2A\u8DEF\u5F84\u7684\u63D0\u4EA4\u3002"));
       this.page++;
       for (const revision of rows) {
-        new import_obsidian2.Setting(this.list).setName(revision.message).setDesc(revision.date.slice(0, 10) + " \xB7 " + revision.sha.slice(0, 12)).addButton((button) => button.setButtonText(t("Preview", "\u9884\u89C8")).onClick(() => void this.preview(revision)));
+        new import_obsidian3.Setting(this.list).setName(revision.message).setDesc(revision.date.slice(0, 10) + " \xB7 " + revision.sha.slice(0, 12)).addButton((button) => button.setButtonText(t("Preview", "\u9884\u89C8")).onClick(() => void this.preview(revision)));
       }
       this.more.hidden = rows.length < 20;
     } catch (error) {
-      if (this.historyOpen) new import_obsidian2.Notice(error.message, 8e3);
+      if (this.historyOpen) new import_obsidian3.Notice(error.message, 8e3);
     } finally {
       this.more.disabled = false;
     }
@@ -1029,7 +1298,7 @@ var NoteHistory = class extends import_obsidian2.Modal {
         "This revision is too large to preview. The copy will include the entire file.",
         "\u6B64\u7248\u672C\u8F83\u5927\uFF0C\u6062\u590D\u7684\u526F\u672C\u4F1A\u5305\u542B\u5B8C\u6574\u6587\u4EF6\u3002"
       ) });
-      new import_obsidian2.Setting(this.detail).setDesc(t("Create a separate file beside the current note.", "\u5728\u5F53\u524D\u7B14\u8BB0\u65C1\u65B0\u5EFA\u4E00\u4EFD\u526F\u672C\u3002")).addButton((button) => button.setButtonText(t("Restore as a copy", "\u6062\u590D\u4E3A\u526F\u672C")).setCta().onClick(async () => {
+      new import_obsidian3.Setting(this.detail).setDesc(t("Create a separate file beside the current note.", "\u5728\u5F53\u524D\u7B14\u8BB0\u65C1\u65B0\u5EFA\u4E00\u4EFD\u526F\u672C\u3002")).addButton((button) => button.setButtonText(t("Restore as a copy", "\u6062\u590D\u4E3A\u526F\u672C")).setCta().onClick(async () => {
         button.setDisabled(true);
         try {
           const data = bytes || await this.api.readBlob(item.sha);
@@ -1037,12 +1306,12 @@ var NoteHistory = class extends import_obsidian2.Modal {
           const copy = await restoreCopy(this.app.vault, this.path, revision.sha, data);
           if (!this.historyOpen) return;
           this.close();
-          new import_obsidian2.Notice(t("Restored copy: ", "\u5DF2\u6062\u590D\u526F\u672C ") + copy.path);
+          new import_obsidian3.Notice(t("Restored copy: ", "\u5DF2\u6062\u590D\u526F\u672C ") + copy.path);
           await this.app.workspace.getLeaf("tab").openFile(copy);
         } catch (error) {
           if (this.historyOpen) {
             button.setDisabled(false);
-            new import_obsidian2.Notice(error.message, 8e3);
+            new import_obsidian3.Notice(error.message, 8e3);
           }
         }
       }));
@@ -1436,7 +1705,7 @@ async function localManifest(adapter, tracked, ignored, blocked, scope) {
   return files;
 }
 function planChanges(base, local, remote, send) {
-  const incoming = [], outgoing = [], conflicts = [];
+  const incoming = [], outgoing = [], conflicts2 = [];
   const paths = /* @__PURE__ */ new Set([...base.keys(), ...local.keys(), ...remote.keys()]);
   for (const path of paths) {
     const before = base.get(path), here = local.get(path), there = remote.get(path);
@@ -1445,9 +1714,9 @@ function planChanges(base, local, remote, send) {
     if (here === before) incoming.push(change);
     else if (there === before) {
       if (send) outgoing.push(change);
-    } else conflicts.push(change);
+    } else conflicts2.push(change);
   }
-  return { incoming, outgoing, conflicts };
+  return { incoming, outgoing, conflicts: conflicts2 };
 }
 function checkNames(paths) {
   const aliases = /* @__PURE__ */ new Map(), leaves = new Set(paths);
@@ -1885,6 +2154,7 @@ var baselineKey = "vault-branch-sync.baseline.v1";
 var autoKey = "vault-branch-sync.auto-receive";
 var statusKey = "vault-branch-sync.last-sync";
 var desktopGitKey = "vault-branch-sync.desktop-git";
+var gitPrefsKey = "vault-branch-sync.git-options.v1";
 var tokenPage = "https://github.com/settings/personal-access-tokens/new?name=Vault%20Branch%20Sync&contents=write";
 function vaultFiles(app, scope) {
   const vault = app.vault, disk = vault.adapter;
@@ -1894,7 +2164,7 @@ function vaultFiles(app, scope) {
       if (isConfig(dir)) return disk.list(dir);
       const folder = dir ? vault.getFolderByPath(dir) : vault.getRoot();
       const files = [], folders = [];
-      for (const item of folder?.children || []) (item instanceof import_obsidian3.TFolder ? folders : files).push(item.path);
+      for (const item of folder?.children || []) (item instanceof import_obsidian4.TFolder ? folders : files).push(item.path);
       const rule = (dir ? dir + "/" : "") + ".gitignore";
       if (await disk.exists(rule)) files.push(rule);
       if (!dir && scope.settings && !folders.includes(scope.configDir) && await disk.exists(scope.configDir)) folders.push(scope.configDir);
@@ -1913,7 +2183,7 @@ function vaultFiles(app, scope) {
       });
     },
     async flush(path) {
-      const view = app.workspace.getActiveViewOfType(import_obsidian3.TextFileView);
+      const view = app.workspace.getActiveViewOfType(import_obsidian4.TextFileView);
       if (view?.file && (!path || view.file.path === path)) await view.save(false);
     },
     mkdir: (path) => isConfig(path) ? disk.mkdir(path) : vault.createFolder(path),
@@ -1929,7 +2199,7 @@ function vaultFiles(app, scope) {
     }
   };
 }
-var Settings = class extends import_obsidian3.PluginSettingTab {
+var Settings = class extends import_obsidian4.PluginSettingTab {
   constructor(app, plugin) {
     super(app, plugin);
     this.plugin = plugin;
@@ -1937,16 +2207,50 @@ var Settings = class extends import_obsidian3.PluginSettingTab {
   display() {
     const el = this.containerEl, plugin = this.plugin, current = plugin.connection();
     el.empty();
+    const native = plugin.usesDesktopGit();
+    if (!import_obsidian4.Platform.isMobile) {
+      new import_obsidian4.Setting(el).setName(t("Use the local Git checkout", "\u4F7F\u7528\u672C\u5730 Git \u5DE5\u4F5C\u533A")).setDesc(t("Review changes and stage files with the system Git installed on this computer.", "\u7528\u8FD9\u53F0\u7535\u8111\u7684\u7CFB\u7EDF Git \u67E5\u770B\u5DEE\u5F02\u3001\u6682\u5B58\u548C\u540C\u6B65\u7B14\u8BB0\u3002")).addToggle((toggle) => toggle.setValue(native).onChange(async (value) => {
+        try {
+          if (plugin.busy) throw new Error(t("Wait for the current sync to finish.", "\u8BF7\u7B49\u5F53\u524D\u540C\u6B65\u5B8C\u6210\u3002"));
+          if (value) await plugin.desktop();
+          this.app.saveLocalStorage(desktopGitKey, value);
+          plugin.native = value;
+          plugin.scheduleReceive();
+          plugin.refreshViews();
+        } catch (error) {
+          new import_obsidian4.Notice(error.message, 9e3);
+        }
+        this.display();
+      }));
+    }
+    if (native) {
+      new import_obsidian4.Setting(el).setName(t("Pull when opening this vault", "\u6253\u5F00\u7B14\u8BB0\u5E93\u65F6\u62C9\u53D6")).setDesc(t("Fast-forward a clean checkout on startup. Review diverging branches in the changes panel.", "\u542F\u52A8\u65F6\u53EA\u5FEB\u8FDB\u5E72\u51C0\u7684\u5DE5\u4F5C\u533A\u3002\u6709\u672C\u5730\u4FEE\u6539\u6216\u5206\u652F\u5206\u53C9\u65F6\uFF0C\u8BF7\u5230\u66F4\u6539\u9762\u677F\u624B\u52A8\u62C9\u53D6\u3002")).addToggle((toggle) => toggle.setValue(plugin.gitPrefs.pullOnOpen).onChange((value) => plugin.setGitPref("pullOnOpen", value)));
+      new import_obsidian4.Setting(el).setName(t("Commit message", "\u63D0\u4EA4\u8BF4\u660E")).setDesc(t("Use {{date}} for the current date and time.", "\u7528 {{date}} \u63D2\u5165\u5F53\u524D\u65E5\u671F\u548C\u65F6\u95F4\u3002")).addText((input) => input.setValue(plugin.gitPrefs.message).onChange((value) => plugin.setGitPref("message", value)));
+      new import_obsidian4.Setting(el).setName(t("Allow pushing this checkout", "\u5141\u8BB8\u63A8\u9001\u672C\u5730\u63D0\u4EA4")).addToggle((toggle) => toggle.setValue(!plugin.gitPrefs.disablePush).onChange((value) => plugin.setGitPref("disablePush", !value)));
+      new import_obsidian4.Setting(el).setName(t("Vault changes", "\u7B14\u8BB0\u66F4\u6539")).addButton((b) => b.setButtonText(t("Open changes panel", "\u6253\u5F00\u66F4\u6539\u9762\u677F")).setCta().onClick(() => plugin.openChanges()));
+    } else this.showConnection(el, plugin, current);
+    if (!native) new import_obsidian4.Setting(el).setName(t("Receive when opening or returning to this vault", "\u6253\u5F00\u7B14\u8BB0\u5E93\u6216\u56DE\u5230\u524D\u53F0\u65F6\u81EA\u52A8\u63A5\u6536")).setDesc(t(
+      "On this device, download GitHub changes and leave conflicts for review. Uploads are always manual.",
+      "\u6B64\u8BBE\u5907\u4F1A\u81EA\u52A8\u63A5\u6536 GitHub \u66F4\u65B0\uFF0C\u9047\u5230\u51B2\u7A81\u7559\u5F85\u4F60\u9009\u62E9\u3002\u4E0A\u4F20\u4ECD\u7531\u4F60\u624B\u52A8\u53D1\u8D77\u3002"
+    )).addToggle((toggle) => toggle.setValue(plugin.autoEnabled()).onChange((value) => {
+      this.app.saveLocalStorage(autoKey, value);
+      plugin.scheduleReceive();
+    }));
+    this.statusSetting = new import_obsidian4.Setting(el).setName(t("Sync status on this device", "\u672C\u8BBE\u5907\u540C\u6B65\u72B6\u6001"));
+    plugin.refreshStatus();
+    new import_obsidian4.Setting(el).setName(t("Sync vault", "\u540C\u6B65\u7B14\u8BB0")).setDesc(native ? t("Stage files or hunks in the changes panel first. A failed push keeps the commit for a retry.", "\u5148\u5728\u66F4\u6539\u9762\u677F\u6682\u5B58\u6587\u4EF6\u6216\u6BB5\u843D\u3002\u63A8\u9001\u5931\u8D25\u65F6\uFF0C\u63D0\u4EA4\u4F1A\u4FDD\u7559\u5728\u672C\u673A\u4F9B\u91CD\u8BD5\u3002") : t("Review incoming changes and choose the local files to commit together.", "\u9884\u89C8\u5F85\u63A5\u6536\u7684\u6539\u52A8\uFF0C\u5E76\u52FE\u9009\u672C\u6B21\u4E00\u8D77\u63D0\u4EA4\u7684\u6587\u4EF6\u3002")).addButton((b) => b.setButtonText(native ? t("Commit staged and push", "\u63D0\u4EA4\u5DF2\u6682\u5B58\u7684\u6539\u52A8\u5E76\u63A8\u9001") : t("Review changes", "\u9884\u89C8\u540C\u6B65\u6539\u52A8")).onClick(() => plugin.run(true))).addButton((b) => b.setButtonText(native ? t("Git pull", "\u7528 Git \u62C9\u53D6") : t("Receive changes", "\u4EC5\u63A5\u6536")).onClick(() => plugin.run(false)));
+  }
+  showConnection(el, plugin, current) {
     let repoInput, branchInput, tokenInput, share = current?.settings ?? false;
-    new import_obsidian3.Setting(el).setName(t("Private GitHub repository", "GitHub \u79C1\u6709\u4ED3\u5E93")).setDesc(t("Use a repository for your vault. Enter owner/name or its GitHub URL.", "\u586B\u5199\u7B14\u8BB0\u4ED3\u5E93\u7684 owner/name \u6216 GitHub \u5730\u5740\u3002")).addText((input) => {
+    new import_obsidian4.Setting(el).setName(t("Private GitHub repository", "GitHub \u79C1\u6709\u4ED3\u5E93")).setDesc(t("Use a repository for your vault. Enter owner/name or its GitHub URL.", "\u586B\u5199\u7B14\u8BB0\u4ED3\u5E93\u7684 owner/name \u6216 GitHub \u5730\u5740\u3002")).addText((input) => {
       repoInput = input;
       input.setPlaceholder("owner/my-notes").setValue(current?.repository || "");
     });
-    new import_obsidian3.Setting(el).setName(t("Branch", "\u5206\u652F")).setDesc(t("Leave blank to use the repository's default branch.", "\u7559\u7A7A\u65F6\u4F7F\u7528\u4ED3\u5E93\u9ED8\u8BA4\u5206\u652F\u3002")).addText((input) => {
+    new import_obsidian4.Setting(el).setName(t("Branch", "\u5206\u652F")).setDesc(t("Leave blank to use the repository's default branch.", "\u7559\u7A7A\u65F6\u4F7F\u7528\u4ED3\u5E93\u9ED8\u8BA4\u5206\u652F\u3002")).addText((input) => {
       branchInput = input;
       input.setPlaceholder(t("Default branch", "\u9ED8\u8BA4\u5206\u652F")).setValue(current?.branch || "");
     });
-    const tokenSetting = new import_obsidian3.Setting(el).setName(t("GitHub token", "GitHub \u4EE4\u724C"));
+    const tokenSetting = new import_obsidian4.Setting(el).setName(t("GitHub token", "GitHub \u4EE4\u724C"));
     tokenSetting.descEl.appendText(t("Choose only your vault repository and grant Contents read and write. ", "\u53EA\u9009\u62E9\u81EA\u5DF1\u7684\u7B14\u8BB0\u4ED3\u5E93\uFF0C\u6388\u4E88 Contents \u8BFB\u5199\u6743\u9650\u3002"));
     tokenSetting.descEl.createEl("a", { text: t("Create a fine-grained token on GitHub", "\u5230 GitHub \u521B\u5EFA\u7EC6\u7C92\u5EA6\u4EE4\u724C"), href: tokenPage });
     tokenSetting.addText((input) => {
@@ -1956,13 +2260,13 @@ var Settings = class extends import_obsidian3.PluginSettingTab {
       input.inputEl.spellcheck = false;
       input.setPlaceholder(current ? t("Saved on this device", "\u672C\u8BBE\u5907\u5DF2\u4FDD\u5B58") : t("Paste token", "\u7C98\u8D34\u4EE4\u724C"));
     });
-    new import_obsidian3.Setting(el).setName(t("Include settings and themes", "\u540C\u6B65\u5E38\u7528\u8BBE\u7F6E\u4E0E\u4E3B\u9898")).setDesc(t(
+    new import_obsidian4.Setting(el).setName(t("Include settings and themes", "\u540C\u6B65\u5E38\u7528\u8BBE\u7F6E\u4E0E\u4E3B\u9898")).setDesc(t(
       "Also sync appearance, hotkeys, themes and CSS snippets in this vault's configuration folder. Close and reopen the vault to apply downloaded appearance changes.",
       "\u540C\u65F6\u540C\u6B65\u5916\u89C2\u3001\u5FEB\u6377\u952E\u3001\u4E3B\u9898\u548C CSS \u7247\u6BB5\u3002\u63A5\u6536\u540E\u91CD\u65B0\u6253\u5F00\u5E93\u5373\u53EF\u52A0\u8F7D\u5916\u89C2\u3002"
     )).addToggle((toggle) => toggle.setValue(share).onChange((value) => {
       share = value;
     }));
-    new import_obsidian3.Setting(el).setName(t("Connect this device", "\u8FDE\u63A5\u672C\u8BBE\u5907")).setDesc(t(
+    new import_obsidian4.Setting(el).setName(t("Connect this device", "\u8FDE\u63A5\u672C\u8BBE\u5907")).setDesc(t(
       "A new connection starts with a download. Later you can choose which files to commit.",
       "\u65B0\u8FDE\u63A5\u9996\u6B21\u53EA\u63A5\u6536\uFF0C\u4E4B\u540E\u53EF\u4EE5\u9009\u62E9\u8981\u63D0\u4EA4\u7684\u6587\u4EF6\u3002"
     )).addButton((button) => button.setButtonText(t("Save connection", "\u4FDD\u5B58\u8FDE\u63A5")).setCta().onClick(async () => {
@@ -1972,68 +2276,56 @@ var Settings = class extends import_obsidian3.PluginSettingTab {
         await plugin.connect(repoInput.getValue(), branchInput.getValue(), tokenInput.getValue(), share);
         tokenInput.setValue("");
         this.display();
-        new import_obsidian3.Notice(t("Connected. Use Receive changes to download this branch.", "\u5DF2\u8FDE\u63A5\u3002\u70B9\u300C\u4EC5\u63A5\u6536\u300D\u4E0B\u8F7D\u8FD9\u4E2A\u5206\u652F\u3002"));
+        new import_obsidian4.Notice(t("Connected. Use Receive changes to download this branch.", "\u5DF2\u8FDE\u63A5\u3002\u70B9\u300C\u4EC5\u63A5\u6536\u300D\u4E0B\u8F7D\u8FD9\u4E2A\u5206\u652F\u3002"));
       } catch (error) {
-        new import_obsidian3.Notice(error.message, 1e4);
+        new import_obsidian4.Notice(error.message, 1e4);
       } finally {
         button.setDisabled(false);
       }
     }));
-    const native = plugin.usesDesktopGit();
-    if (!import_obsidian3.Platform.isMobile) {
-      new import_obsidian3.Setting(el).setName(t("Use the Git plugin on this computer", "\u5728\u672C\u673A\u4F7F\u7528 Git \u63D2\u4EF6\u540C\u6B65")).setDesc(t(
-        "Open Git to review and stage changes. Sync commits the staging area and pushes to the current branch's upstream. Receive runs Git Pull.",
-        "\u70B9 Git \u67E5\u770B\u5DEE\u5F02\u3001\u6682\u5B58\u6587\u4EF6\u6216\u6BB5\u843D\u3002\u70B9 Sync \u63D0\u4EA4\u6682\u5B58\u533A\u5E76\u63A8\u9001\u5230\u5F53\u524D\u5206\u652F\u7684\u4E0A\u6E38\u3002\u70B9\u62C9\u53D6\u53EF\u63A5\u6536\u8FDC\u7AEF\u66F4\u65B0\u3002"
-      )).addToggle((toggle) => toggle.setValue(native).onChange(async (value) => {
-        try {
-          if (plugin.busy) throw new Error(t("Wait for the current sync to finish.", "\u8BF7\u7B49\u5F53\u524D\u540C\u6B65\u5B8C\u6210\u3002"));
-          if (value) await plugin.requireDesktopGit();
-          this.app.saveLocalStorage(desktopGitKey, value);
-          plugin.scheduleReceive();
-        } catch (error) {
-          new import_obsidian3.Notice(error.message, 9e3);
-        }
-        this.display();
-      }));
-    }
-    if (!native) new import_obsidian3.Setting(el).setName(t("Receive when opening or returning to this vault", "\u6253\u5F00\u7B14\u8BB0\u5E93\u6216\u56DE\u5230\u524D\u53F0\u65F6\u81EA\u52A8\u63A5\u6536")).setDesc(t(
-      "On this device, download GitHub changes and leave conflicts for review. Uploads are always manual.",
-      "\u6B64\u8BBE\u5907\u4F1A\u81EA\u52A8\u63A5\u6536 GitHub \u66F4\u65B0\uFF0C\u9047\u5230\u51B2\u7A81\u7559\u5F85\u4F60\u9009\u62E9\u3002\u4E0A\u4F20\u4ECD\u7531\u4F60\u624B\u52A8\u53D1\u8D77\u3002"
-    )).addToggle((toggle) => toggle.setValue(plugin.autoEnabled()).onChange((value) => {
-      this.app.saveLocalStorage(autoKey, value);
-      plugin.scheduleReceive();
-    }));
-    this.statusSetting = new import_obsidian3.Setting(el).setName(t("Sync status on this device", "\u672C\u8BBE\u5907\u540C\u6B65\u72B6\u6001"));
-    plugin.refreshStatus();
-    new import_obsidian3.Setting(el).setName(t("Sync vault", "\u540C\u6B65\u7B14\u8BB0")).setDesc(native ? t("Stage files or hunks in Git first. A failed push keeps the commit for a retry.", "\u5148\u5728 Git \u9762\u677F\u6682\u5B58\u6587\u4EF6\u6216\u6BB5\u843D\u3002\u63A8\u9001\u5931\u8D25\u65F6\uFF0C\u63D0\u4EA4\u4F1A\u4FDD\u7559\u5728\u672C\u673A\u4F9B\u91CD\u8BD5\u3002") : t("Review incoming changes and choose the local files to commit together.", "\u9884\u89C8\u5F85\u63A5\u6536\u7684\u6539\u52A8\uFF0C\u5E76\u52FE\u9009\u672C\u6B21\u4E00\u8D77\u63D0\u4EA4\u7684\u6587\u4EF6\u3002")).addButton((b) => b.setButtonText(native ? t("Commit staged and push", "\u63D0\u4EA4\u5DF2\u6682\u5B58\u7684\u6539\u52A8\u5E76\u63A8\u9001") : t("Review changes", "\u9884\u89C8\u540C\u6B65\u6539\u52A8")).onClick(() => plugin.run(true))).addButton((b) => b.setButtonText(native ? t("Git pull", "\u7528 Git \u62C9\u53D6") : t("Receive changes", "\u4EC5\u63A5\u6536")).onClick(() => plugin.run(false)));
   }
   hide() {
     this.statusSetting = null;
   }
 };
-var VaultBranchSync = class extends import_obsidian3.Plugin {
-  onload() {
+var VaultBranchSync = class extends import_obsidian4.Plugin {
+  async onload() {
     this.busy = false;
     this.active = true;
     this.ready = false;
+    if (!import_obsidian4.Platform.isMobile) await this.prepareDesktop();
     this.settingsTab = new Settings(this.app, this);
     this.addSettingTab(this.settingsTab);
-    if (!import_obsidian3.Platform.isMobile) this.statusBar = this.addStatusBarItem();
-    this.ribbon = this.addRibbonIcon("refresh-cw", t("Sync vault with GitHub", "\u540C\u6B65\u7B14\u8BB0\u5230 GitHub"), () => this.run(true));
+    if (!import_obsidian4.Platform.isMobile) {
+      this.statusBar = this.addStatusBarItem();
+      this.registerView(changesViewType, (leaf) => new ChangesView(leaf, this));
+      this.addCommand({ id: "open-changes", name: t("Open changes panel", "\u6253\u5F00\u66F4\u6539\u9762\u677F"), callback: () => this.openChanges() });
+      this.addCommand({
+        id: "sync-all",
+        name: t("Commit and sync the entire checkout", "\u63D0\u4EA4\u5E76\u540C\u6B65\u6574\u4E2A\u5DE5\u4F5C\u533A"),
+        checkCallback: (checking) => {
+          if (!this.usesDesktopGit()) return false;
+          if (!checking) void this.perform("all");
+          return true;
+        }
+      });
+    }
+    this.ribbon = this.addRibbonIcon("refresh-cw", t("Sync vault with GitHub", "\u540C\u6B65\u7B14\u8BB0\u5230 GitHub"), () => this.openChanges());
+    this.registerObsidianProtocolHandler("vault-branch-sync", () => this.openChanges());
     this.refreshStatus();
     this.addCommand({ id: "sync", name: t("Sync with GitHub", "\u4E0E GitHub \u540C\u6B65"), callback: () => this.run(true) });
     this.addCommand({ id: "receive", name: t("Receive changes from GitHub", "\u4EC5\u63A5\u6536 GitHub \u66F4\u65B0"), callback: () => this.run(false) });
-    if (!import_obsidian3.Platform.isMobile) this.addCommand({
+    if (!import_obsidian4.Platform.isMobile) this.addCommand({
       id: "git-diff",
       name: t("View Git diff for current file", "\u67E5\u770B\u5F53\u524D\u6587\u4EF6\u7684 Git \u5DEE\u5F02"),
       checkCallback: (checking) => {
         if (!this.usesDesktopGit() || !this.app.workspace.getActiveFile()) return false;
-        if (!checking) void this.gitAction("open-diff-view");
+        if (!checking) void this.openChanges(this.app.workspace.getActiveFile().path);
         return true;
       }
     });
-    this.addCommand({ id: "show-status", name: t("Show sync status", "\u67E5\u770B\u540C\u6B65\u72B6\u6001"), callback: () => new import_obsidian3.Notice(this.statusText(), 8e3) });
-    const historyTitle = t("View note history on GitHub", "\u67E5\u770B\u672C\u7BC7 GitHub \u5386\u53F2");
+    this.addCommand({ id: "show-status", name: t("Show sync status", "\u67E5\u770B\u540C\u6B65\u72B6\u6001"), callback: () => new import_obsidian4.Notice(this.statusText(), 8e3) });
+    const historyTitle = t("View note history", "\u67E5\u770B\u672C\u7BC7\u7B14\u8BB0\u5386\u53F2");
     this.addCommand({ id: "note-history", name: historyTitle, checkCallback: (checking) => {
       const file = this.app.workspace.getActiveFile();
       if (!file || !isMarkdownNote(file.path)) return false;
@@ -2051,12 +2343,11 @@ var VaultBranchSync = class extends import_obsidian3.Plugin {
       this.registerDomEvent(this.doc, "visibilitychange", () => this.scheduleReceive());
       this.registerDomEvent(this.win, "focus", () => this.scheduleReceive());
       this.scheduleReceive();
+      if (this.usesDesktopGit() && this.gitPrefs.pullOnOpen && !this.app.plugins?.enabledPlugins?.has("obsidian-git")) void this.perform("startup");
     });
   }
   onunload() {
     this.active = false;
-    this.queuedGit?.();
-    this.queuedGit = null;
     this.win?.clearTimeout(this.autoTimer);
     this.reviewModal?.close();
     this.historyModal?.close();
@@ -2064,60 +2355,142 @@ var VaultBranchSync = class extends import_obsidian3.Plugin {
   autoEnabled() {
     return this.app.loadLocalStorage(autoKey) === true;
   }
+  async prepareDesktop() {
+    const disk = this.app.vault.adapter;
+    const choice = this.app.loadLocalStorage(desktopGitKey);
+    this.native = choice ?? (!this.connection() && await disk.exists(".git"));
+    this.gitPrefs = this.app.loadLocalStorage(gitPrefsKey);
+    if (this.gitPrefs) return;
+    let previous = {};
+    if (choice === true && await disk.exists(this.app.vault.configDir + "/plugins/obsidian-git/data.json")) {
+      try {
+        previous = JSON.parse(await disk.read(this.app.vault.configDir + "/plugins/obsidian-git/data.json"));
+      } catch {
+      }
+    }
+    this.gitPrefs = {
+      message: previous.commitMessage || t("Sync notes {{date}}", "\u540C\u6B65\u7B14\u8BB0 {{date}}"),
+      dateFormat: previous.commitDateFormat || "YYYY-MM-DD HH:mm:ss",
+      pullOnOpen: previous.autoPullOnBoot === true,
+      disablePush: previous.disablePush === true
+    };
+    this.app.saveLocalStorage(gitPrefsKey, this.gitPrefs);
+  }
+  setGitPref(key, value) {
+    this.gitPrefs[key] = value;
+    this.app.saveLocalStorage(gitPrefsKey, this.gitPrefs);
+  }
   usesDesktopGit() {
-    return !import_obsidian3.Platform.isMobile && this.app.loadLocalStorage(desktopGitKey) === true;
+    return !import_obsidian4.Platform.isMobile && this.native === true;
   }
-  async requireDesktopGit() {
-    if (!this.app.commands?.listCommands?.().some((command) => command.id === "obsidian-git:open-git-view")) {
-      throw new Error(t("Enable the Git community plugin in this vault.", "\u8BF7\u5148\u5728\u672C\u5E93\u7684\u7B2C\u4E09\u65B9\u63D2\u4EF6\u4E2D\u542F\u7528 Git\u3002"));
+  async desktop() {
+    const disk = this.app.vault.adapter;
+    if (import_obsidian4.Platform.isMobile || !disk.getBasePath || !await disk.exists(".git")) {
+      throw new Error(t("Open a vault whose root is a Git checkout, or use a GitHub connection.", "\u8BF7\u6253\u5F00\u6839\u76EE\u5F55\u542B\u6709 .git \u7684\u7B14\u8BB0\u5E93\uFF0C\u6216\u5728\u8BBE\u7F6E\u4E2D\u4F7F\u7528 GitHub \u8FDE\u63A5\u3002"));
     }
-    if (!await this.app.vault.adapter.exists(".git")) {
-      throw new Error(t("Open a vault whose root is a Git checkout.", "\u8BF7\u6253\u5F00\u6839\u76EE\u5F55\u542B\u6709 .git \u7684\u7B14\u8BB0\u5E93\u3002"));
-    }
+    this.repo ??= new VaultGit(disk.getBasePath());
+    await this.repo.verifyRoot();
+    return this.repo;
   }
-  async gitAction(command) {
-    try {
-      await this.requireDesktopGit();
-      if (!this.app.commands.executeCommandById("obsidian-git:" + command)) {
-        throw new Error(t("This Git command is unavailable in the current view.", "\u5F53\u524D\u89C6\u56FE\u65E0\u6CD5\u6267\u884C\u8FD9\u4E2A Git \u547D\u4EE4\u3002"));
+  async openChanges(path) {
+    if (!this.usesDesktopGit()) return this.run(true);
+    const workspace = this.app.workspace;
+    let leaf = workspace.getLeavesOfType(changesViewType)[0];
+    if (!leaf) {
+      leaf = workspace.getRightLeaf(false) || workspace.getLeaf("tab");
+      await leaf.setViewState({ type: changesViewType, active: true });
+    }
+    await workspace.revealLeaf(leaf);
+    if (path) {
+      try {
+        const status = await (await this.desktop()).status();
+        const group = ["conflicted", "unstaged", "staged"].find((key) => status[key].some((entry) => entry.path === path));
+        if (group) await leaf.view.select(path, group);
+        else new import_obsidian4.Notice(t("This file has no Git changes.", "\u8FD9\u4EFD\u6587\u4EF6\u6CA1\u6709 Git \u6539\u52A8\u3002"));
+      } catch (error) {
+        new import_obsidian4.Notice(error.message);
       }
-    } catch (error) {
-      new import_obsidian3.Notice(error.message, 9e3);
-    }
+    } else await leaf.view.refresh();
   }
-  async pushStaged() {
+  refreshViews() {
+    for (const leaf of this.app.workspace.getLeavesOfType(changesViewType)) void leaf.view.refresh?.();
+  }
+  async perform(action2, ...args) {
+    if (!this.usesDesktopGit() || !this.active) return;
+    if (this.busy) {
+      if (action2 !== "startup") new import_obsidian4.Notice(t("A Git operation is in progress.", "\u6B63\u5728\u6267\u884C Git \u64CD\u4F5C\u3002"));
+      return;
+    }
+    this.busy = true;
     try {
-      await this.requireDesktopGit();
-      const provider = this.app.plugins?.getPlugin?.("obsidian-git");
-      if (!provider?.promiseQueue?.addTask) {
-        throw new Error(t("Enable the Git community plugin to sync the staging area.", "\u8BF7\u542F\u7528 Git \u793E\u533A\u63D2\u4EF6\u4EE5\u540C\u6B65\u6682\u5B58\u533A\u3002"));
+      const git = await this.desktop();
+      const view = this.app.workspace.getActiveViewOfType(import_obsidian4.TextFileView);
+      if (view?.file) await view.save(false);
+      if (this.gitPrefs.disablePush && ["sync", "push", "all"].includes(action2)) {
+        throw new Error(t("Pushing is disabled in Vault Branch Sync settings.", "Vault Branch Sync \u8BBE\u7F6E\u5DF2\u7981\u7528\u63A8\u9001\u3002"));
       }
-      if (this.busy || !this.active) return;
-      this.queuedGit?.();
-      await new Promise((resolve, reject) => {
-        this.queuedGit = resolve;
-        provider.promiseQueue.addTask(async () => {
-          if (this.queuedGit !== resolve) return;
-          this.queuedGit = null;
-          if (!this.active || !this.usesDesktopGit() || this.busy) {
-            resolve();
-            return;
-          }
-          this.busy = true;
+      const template = this.gitPrefs.message.trim() || t("Sync vault changes", "\u540C\u6B65\u7B14\u8BB0");
+      const message = template.replaceAll("{{date}}", (0, import_obsidian4.moment)().format(this.gitPrefs.dateFormat));
+      let result;
+      switch (action2) {
+        case "stage":
+          await git.stage(args[0]);
+          break;
+        case "unstage":
+          await git.unstage(args[0]);
+          break;
+        case "hunk":
+          await git.applyHunk(...args);
+          break;
+        case "sync":
+          result = await syncStaged(this.app, git, message);
+          break;
+        case "push":
+          result = await pushCurrent(this.app, git);
+          break;
+        case "commit":
+          if ((await git.status()).conflicted.length) throw new Error(t("Resolve conflicts first.", "\u8BF7\u5148\u89E3\u51B3\u5408\u5E76\u51B2\u7A81\u3002"));
+          result = t("Committed ", "\u5DF2\u63D0\u4EA4 ") + (await git.commit(message)).slice(0, 7);
+          break;
+        case "pull":
           try {
-            const message = await syncStaged(this.app, provider);
-            if (this.active) new import_obsidian3.Notice(message, 7e3);
-            resolve();
+            await git.pull();
           } catch (error) {
-            reject(error);
-          } finally {
-            this.busy = false;
-            this.app.workspace.trigger("obsidian-git:refresh");
+            if ((await git.status()).conflicted.length) throw new Error(t("Pull needs a merge. Open the conflicted files, edit, stage and sync.", "\u62C9\u53D6\u9047\u5230\u51B2\u7A81\u3002\u6253\u5F00\u51B2\u7A81\u6587\u4EF6\uFF0C\u6574\u7406\u6B63\u6587\u5E76\u6682\u5B58\uFF0C\u518D\u70B9 Sync\u3002"));
+            throw error;
           }
-        });
-      });
+          result = t("Pull complete.", "\u62C9\u53D6\u5B8C\u6210\u3002");
+          break;
+        case "startup": {
+          const status = await git.status();
+          if (status.staged.length || status.unstaged.length || status.conflicted.length || await git.hasRef("MERGE_HEAD")) return;
+          await git.pull(true);
+          break;
+        }
+        case "all": {
+          await git.upstream();
+          const status = await git.status();
+          if (status.conflicted.length) throw new Error(t("Resolve conflicts before syncing the checkout.", "\u8BF7\u5148\u89E3\u51B3\u51B2\u7A81\uFF0C\u518D\u540C\u6B65\u6574\u4E2A\u5DE5\u4F5C\u533A\u3002"));
+          if (status.staged.length || status.unstaged.length || await git.hasRef("MERGE_HEAD")) {
+            await git.raw(["add", "-A", "--", "."]);
+            await git.commit(message);
+          }
+          await git.pull();
+          result = await pushCurrent(this.app, git);
+          break;
+        }
+      }
+      if (result && this.active) new import_obsidian4.Notice(result, 7e3);
+      this.gitError = null;
     } catch (error) {
-      if (this.active) new import_obsidian3.Notice(error.message, 1e4);
+      this.gitError = error.message;
+      if (this.active && action2 !== "startup") new import_obsidian4.Notice(error.message, 1e4);
+    } finally {
+      this.busy = false;
+      if (this.active) {
+        this.refreshStatus();
+        this.refreshViews();
+      }
     }
   }
   scheduleReceive() {
@@ -2129,13 +2502,10 @@ var VaultBranchSync = class extends import_obsidian3.Plugin {
     }, 300);
   }
   statusText() {
-    if (this.usesDesktopGit()) return t(
-      "Desktop Git \xB7 Stage in Git, then use Sync to commit and push.",
-      "\u672C\u673A\u4F7F\u7528 Git \xB7 \u5728 Git \u9762\u677F\u6682\u5B58\uFF0C\u70B9 Sync \u63D0\u4EA4\u5E76\u63A8\u9001\u3002"
-    );
+    if (this.usesDesktopGit()) return this.gitError || t("Local Git checkout \xB7 Open changes to review, stage, pull and sync.", "\u672C\u5730 Git \u5DE5\u4F5C\u533A \xB7 \u6253\u5F00\u66F4\u6539\u9762\u677F\u53EF\u67E5\u770B\u5DEE\u5F02\u3001\u6682\u5B58\u3001\u62C9\u53D6\u548C\u540C\u6B65\u3002");
     const status = this.app.loadLocalStorage(statusKey);
     let text = t("No sync recorded on this device yet.", "\u672C\u8BBE\u5907\u5C1A\u65E0\u540C\u6B65\u8BB0\u5F55\u3002");
-    if (status?.lastSuccess) text = t("Last successful sync", "\u4E0A\u6B21\u6210\u529F\u540C\u6B65") + " \xB7 " + new Date(status.lastSuccess).toLocaleString((0, import_obsidian3.getLanguage)());
+    if (status?.lastSuccess) text = t("Last successful sync", "\u4E0A\u6B21\u6210\u529F\u540C\u6B65") + " \xB7 " + new Date(status.lastSuccess).toLocaleString((0, import_obsidian4.getLanguage)());
     else if (status) text = t("Last check reached GitHub", "\u4E0A\u6B21\u68C0\u67E5\u5DF2\u8FDE\u901A GitHub");
     if (status) {
       text += t(" | Last check: received ", " | \u4E0A\u6B21\u68C0\u67E5\u63A5\u6536 ") + status.received + t(", committed ", "\uFF0C\u63D0\u4EA4 ") + status.sent;
@@ -2147,7 +2517,7 @@ var VaultBranchSync = class extends import_obsidian3.Plugin {
   }
   refreshStatus() {
     const text = this.statusText();
-    if (this.ribbon) (0, import_obsidian3.setTooltip)(this.ribbon, this.usesDesktopGit() ? t("Sync: commit staged changes and push", "Sync \xB7 \u63D0\u4EA4\u5DF2\u6682\u5B58\u7684\u6539\u52A8\u5E76\u63A8\u9001") : t("Sync vault with GitHub", "\u540C\u6B65\u7B14\u8BB0\u5230 GitHub"), { placement: "right" });
+    if (this.ribbon) (0, import_obsidian4.setTooltip)(this.ribbon, this.usesDesktopGit() ? t("Open changes panel", "\u6253\u5F00\u66F4\u6539\u9762\u677F") : t("Sync vault with GitHub", "\u540C\u6B65\u7B14\u8BB0\u5230 GitHub"), { placement: "right" });
     this.settingsTab?.statusSetting?.setDesc(text);
     if (this.statusBar) {
       if (this.usesDesktopGit()) {
@@ -2158,7 +2528,7 @@ var VaultBranchSync = class extends import_obsidian3.Plugin {
       }
       const status = this.app.loadLocalStorage(statusKey);
       const stamp = status?.lastChecked || status?.lastSuccess;
-      const time = stamp ? new Date(stamp).toLocaleTimeString((0, import_obsidian3.getLanguage)(), { hour: "2-digit", minute: "2-digit" }) : "\u2014";
+      const time = stamp ? new Date(stamp).toLocaleTimeString((0, import_obsidian4.getLanguage)(), { hour: "2-digit", minute: "2-digit" }) : "\u2014";
       this.statusBar.setText(this.connection() ? "GitHub \xB7 " + time + (status?.deferred || this.lastError ? " \u26A0" : "") : "");
       this.statusBar.setAttribute("aria-label", text);
       this.statusBar.title = text;
@@ -2167,11 +2537,22 @@ var VaultBranchSync = class extends import_obsidian3.Plugin {
   connection() {
     return this.app.loadLocalStorage(connectionKey);
   }
-  openHistory(file) {
+  async openHistory(file) {
+    if (this.usesDesktopGit()) {
+      try {
+        const repo = await this.desktop();
+        this.historyModal?.close();
+        this.historyModal = new NoteHistory(this.app, file, repo, t("Git note history", "\u5355\u7BC7 Git \u5386\u53F2"));
+        this.historyModal.open();
+      } catch (error) {
+        new import_obsidian4.Notice(error.message, 8e3);
+      }
+      return;
+    }
     const target = this.connection();
     const token = target && this.app.secretStorage.getSecret(target.secretId);
     if (!token) {
-      new import_obsidian3.Notice(t("Connect this device in Settings \u2192 Vault Branch Sync first.", "\u8BF7\u5148\u5230\u300C\u8BBE\u7F6E \u2192 Vault Branch Sync\u300D\u8FDE\u63A5\u672C\u8BBE\u5907\u3002"));
+      new import_obsidian4.Notice(t("Connect this device in Settings \u2192 Vault Branch Sync first.", "\u8BF7\u5148\u5230\u300C\u8BBE\u7F6E \u2192 Vault Branch Sync\u300D\u8FDE\u63A5\u672C\u8BBE\u5907\u3002"));
       return;
     }
     this.historyModal?.close();
@@ -2182,14 +2563,14 @@ var VaultBranchSync = class extends import_obsidian3.Plugin {
   client(target, token, scope) {
     return new GitHub(target, token, async (options) => {
       try {
-        return await (0, import_obsidian3.requestUrl)(options);
+        return await (0, import_obsidian4.requestUrl)(options);
       } catch {
         throw new Error(t(
           "Could not reach GitHub. You can keep editing offline and retry later.",
           "\u6682\u65F6\u8FDE\u4E0D\u4E0A GitHub\uFF0C\u53EF\u4EE5\u7EE7\u7EED\u79BB\u7EBF\u8BB0\u5F55\uFF0C\u8054\u7F51\u540E\u518D\u6B21\u540C\u6B65\u3002"
         ));
       }
-    }, import_obsidian3.arrayBufferToBase64, scope);
+    }, import_obsidian4.arrayBufferToBase64, scope);
   }
   async connect(name, branchValue, tokenValue, settings) {
     this.busy = true;
@@ -2220,19 +2601,16 @@ var VaultBranchSync = class extends import_obsidian3.Plugin {
   }
   async run(send, automatic = false) {
     if (this.busy || !this.active) {
-      if (!automatic && this.active) new import_obsidian3.Notice(t("A sync or connection check is already running.", "\u6B63\u5728\u540C\u6B65\u6216\u68C0\u67E5\u8FDE\u63A5\u3002"));
+      if (!automatic && this.active) new import_obsidian4.Notice(t("A sync or connection check is already running.", "\u6B63\u5728\u540C\u6B65\u6216\u68C0\u67E5\u8FDE\u63A5\u3002"));
       return;
     }
     if (this.usesDesktopGit()) {
-      if (!automatic) {
-        if (send) await this.pushStaged();
-        else await this.gitAction("pull");
-      }
+      if (!automatic) await this.perform(send ? "sync" : "pull");
       return;
     }
     const connection = this.connection();
     if (!connection) {
-      if (!automatic) new import_obsidian3.Notice(t(
+      if (!automatic) new import_obsidian4.Notice(t(
         "Open Settings \u2192 Vault Branch Sync to connect a private GitHub repository.",
         "\u8BF7\u5148\u5728\u300C\u8BBE\u7F6E \u2192 Vault Branch Sync\u300D\u8FDE\u63A5\u81EA\u5DF1\u7684 GitHub \u79C1\u6709\u4ED3\u5E93\u3002"
       ), 9e3);
@@ -2246,7 +2624,7 @@ var VaultBranchSync = class extends import_obsidian3.Plugin {
       const target = { repository: connection.repository, branch: connection.branch };
       const scope = fileScope(connection.settings, this.app.vault.configDir);
       const api = this.client(target, token, scope), adapter = vaultFiles(this.app, scope);
-      if (!automatic) notice = new import_obsidian3.Notice(t("Reading branch\u2026", "\u6B63\u5728\u8BFB\u53D6\u5206\u652F\u2026"), 0);
+      if (!automatic) notice = new import_obsidian4.Notice(t("Reading branch\u2026", "\u6B63\u5728\u8BFB\u53D6\u5206\u652F\u2026"), 0);
       const review = (plan) => {
         if (!this.active) return null;
         if (automatic) return { selected: /* @__PURE__ */ new Set(), conflicts: /* @__PURE__ */ new Map() };
@@ -2269,7 +2647,7 @@ var VaultBranchSync = class extends import_obsidian3.Plugin {
               path,
               eligible,
               meta(path),
-              (link, source) => metadataCache.getFirstLinkpathDest((0, import_obsidian3.parseLinktext)(link).path, source)?.path,
+              (link, source) => metadataCache.getFirstLinkpathDest((0, import_obsidian4.parseLinktext)(link).path, source)?.path,
               (path2) => /\.excalidraw(?:\.md)?$/i.test(path2) || Boolean(/\.md$/i.test(path2) && meta(path2)?.frontmatter?.["excalidraw-plugin"])
             )
           );
@@ -2291,7 +2669,7 @@ var VaultBranchSync = class extends import_obsidian3.Plugin {
             progress: (message) => notice?.setMessage(message)
           });
           if (result.canceled) {
-            if (this.active && !automatic) new import_obsidian3.Notice(t("Sync canceled.", "\u5DF2\u53D6\u6D88\u540C\u6B65\u3002"));
+            if (this.active && !automatic) new import_obsidian4.Notice(t("Sync canceled.", "\u5DF2\u53D6\u6D88\u540C\u6B65\u3002"));
             return;
           }
           const previous = this.app.loadLocalStorage(statusKey);
@@ -2313,7 +2691,7 @@ var VaultBranchSync = class extends import_obsidian3.Plugin {
             if (deferred) message += t(" \xB7 Review conflicts: ", " \xB7 \u5F85\u5904\u7406\u51B2\u7A81 ") + deferred;
             if (result.merged) message += t(" \xB7 Merged ", " \xB7 \u5DF2\u5408\u5E76 ") + result.merged;
             if (result.copies) message += t(" \xB7 Local copies in Sync conflicts", " \xB7 \u672C\u673A\u526F\u672C\u5DF2\u5B58\u5165 Sync conflicts");
-            new import_obsidian3.Notice(message, 8e3);
+            new import_obsidian4.Notice(message, 8e3);
           }
           return;
         } catch (error) {
@@ -2324,7 +2702,7 @@ var VaultBranchSync = class extends import_obsidian3.Plugin {
     } catch (error) {
       this.lastError = error.message;
       this.refreshStatus();
-      if (this.active && !automatic) new import_obsidian3.Notice(error.message, 1e4);
+      if (this.active && !automatic) new import_obsidian4.Notice(error.message, 1e4);
     } finally {
       notice?.hide();
       this.busy = false;

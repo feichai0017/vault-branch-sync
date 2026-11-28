@@ -62,7 +62,10 @@ export class SyncReview extends Modal {
             const section = el.createEl("details");
             section.createEl("summary", {text: t("Receive from GitHub", "从 GitHub 接收") + " (" + this.plan.incoming.length + ")"});
             const list = section.createEl("ul");
-            for (const change of this.plan.incoming) list.createEl("li", {text: editLabel(change.before, change.there) + " · " + change.path});
+            for (const change of this.plan.incoming) {
+                const row = list.createEl("li", {text: editLabel(change.before, change.there) + " · " + change.path});
+                this.showComparison(row, change);
+            }
         }
         if (this.plan.outgoing.length) this.showOutgoing(el);
         if (this.plan.conflicts.length) {
@@ -129,7 +132,8 @@ export class SyncReview extends Modal {
             .addButton(b => b.setButtonText(t("Select all", "全选")).onClick(() => setAll(true)))
             .addButton(b => b.setButtonText(t("Clear selection", "清空选择")).onClick(() => setAll(false)));
         for (const change of this.plan.outgoing) {
-            new Setting(el).setName(change.path).setDesc(editLabel(change.before, change.here)).addToggle(toggle => {
+            const group = el.createDiv();
+            new Setting(group).setName(change.path).setDesc(editLabel(change.before, change.here)).addToggle(toggle => {
                 toggles.set(change.path, toggle);
                 toggle.setValue(false).onChange(value => {
                     if (value) this.selected.add(change.path);
@@ -138,6 +142,7 @@ export class SyncReview extends Modal {
                 });
                 toggle.toggleEl.setAttribute("aria-label", t("Commit ", "提交 ") + change.path);
             });
+            this.showComparison(group, change);
         }
     }
 
@@ -187,6 +192,10 @@ export class SyncReview extends Modal {
                 });
             }
         }
+        this.showComparison(group, change);
+    }
+
+    showComparison(group, change) {
         if (!isMarkdownNote(change.path)) return;
         const details = group.createEl("details");
         details.createEl("summary", {text: t("Compare paragraphs", "比较段落")});

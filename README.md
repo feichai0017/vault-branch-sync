@@ -1,17 +1,19 @@
 # Vault Branch Sync
 
-Sync notes and attachments between desktop and mobile through a private GitHub repository. Each device keeps a local copy for offline writing. You choose when to receive changes or send a Git commit. [中文使用说明](README.zh-CN.md)
+Sync notes and attachments between desktop and mobile through a private GitHub repository. Each device keeps a local copy for offline writing. Install Vault Branch Sync on each device. Its desktop changes panel uses system Git with an existing checkout. On phones it connects directly to GitHub. [中文使用说明](README.zh-CN.md)
 
 ## Connect a vault
 
-1. Use Obsidian 1.11.4 or later. Install **Vault Branch Sync** and enable it under **Community plugins**. To install a GitHub release manually, place its `main.js` and `manifest.json` together in `.obsidian/plugins/vault-branch-sync/`, then reload Obsidian. [Download a release](https://github.com/feichai0017/vault-branch-sync/releases/latest)
+For an existing desktop checkout, open the vault and select the ribbon icon to review the Git index. A new desktop installation detects a checkout at the vault root. The following steps set up a direct GitHub connection on a phone or in a vault without a checkout.
+
+1. Use Obsidian 1.11.4 or later. Install **Vault Branch Sync** and enable it under **Community plugins**. To install a GitHub release manually, place its `main.js`, `manifest.json` and `styles.css` together in `.obsidian/plugins/vault-branch-sync/`, then reload Obsidian. [Download a release](https://github.com/feichai0017/vault-branch-sync/releases/latest)
 2. Create a **private** GitHub repository for the vault, or choose an existing private repository. The default branch of an empty repository works too. To sync with a different branch, create it on GitHub first.
 3. In **Settings → Vault Branch Sync**, enter `owner/repository`. Leave **Branch** blank to use the repository's default branch. Create a fine-grained GitHub token, select only this repository and grant **Contents → Read and write**. Paste the token into the plugin and select **Save connection**. [GitHub token instructions](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens)
 4. Select **Receive changes** on each device. The first sync downloads the branch and preserves local drafts. For an empty repository, then select **Review changes** on the device with your notes and choose the files for the first upload. A switch to another repository, branch or file scope starts with another download. For that first upload to an empty repository, GitHub initializes the branch with one selected file and commits any remaining selection in a second commit.
 
 ## Daily use
 
-After writing, click the sync icon or run **Vault Branch Sync: Sync with GitHub**. The preview lists incoming files and local additions, edits and deletions. Select the files to commit, then choose **Apply choices**. For example, select a paper note, its figure and its index. Unchecked drafts stay on the device and appear in the next preview. **Cancel** closes the preview before any files change.
+On a device connected directly to GitHub, click the sync icon or run **Vault Branch Sync: Sync with GitHub**. The preview lists incoming files and local additions, edits and deletions. Select the files to commit, then choose **Apply choices**. For example, select a paper note, its figure and its index. Unchecked drafts stay on the device and appear in the next preview. **Cancel** closes the preview before any files change.
 
 When you select a note, **Changed figures linked from selected notes** lists eligible new or edited pictures. Choose **Include figure** for each file you want. Links and embeds are resolved from the note's location. A linked Excalidraw source or SVG can also suggest its changed counterpart.
 
@@ -27,15 +29,18 @@ Choose a resolution separately for each conflict. **Compare paragraphs** shows t
 
 ### Restore an earlier version
 
-With a Markdown note open, run **View note history on GitHub** from the command palette or its file menu. Select **Preview** beside a commit and **Restore as a copy**. The copy is placed beside your note and includes the short commit ID in its name. Existing copies keep their contents. The history lists commits for the note's current path on the connected branch, 20 at a time. Copies remain local until you select them for a commit.
+With a Markdown note open, run **View note history** from the command palette or its file menu. Select **Preview** beside a commit and **Restore as a copy**. The copy is placed beside your note and includes the short commit ID in its name. Existing copies keep their contents. The history lists commits for the note's current path on the connected branch, 20 at a time. Copies remain local until you select them for a commit.
 
-## Use the Git plugin on a desktop checkout
+## Review changes in a desktop checkout
 
-If the vault root is a Git checkout, enable the **Git** community plugin and turn on **Use the Git plugin on this computer** in Vault Branch Sync. Click the **Git** ribbon icon to review a diff and stage files with **+**. Git's editor gutter can also stage individual hunks. Click the **Sync** ribbon icon once to commit the current staging area with the Git plugin's configured message template and push to this branch's upstream. Later edits to a staged file stay in the working tree. A push also delivers earlier local commits on that branch. [Git plugin](https://github.com/Vinzent03/obsidian-git)
+Install Git on the computer and open the checkout root as the vault. **Settings → Vault Branch Sync → Use the local Git checkout** uses that repository's index, upstream and Git credentials. Existing desktop users who enabled Git integration in 1.4 keep their checkout and pending push. The previous commit message, date format, push permission and startup pull setting are imported on upgrade. You can disable the separate Git community plugin.
 
-With an empty staging area, Sync normally prompts you to stage changes. If its previous push failed, clicking Sync again retries the saved commit while the branch tip and upstream still match. If another device pushed first, fetch and review the remote changes in Git. After reconciling the branch, use **Git: Push**.
+1. Open the ribbon icon for **Vault changes**. Leave the panel next to your note. Select a file to see its diff. **+** stages a file and **−** unstages it. In a tracked text file, **Stage hunk** or **Unstage hunk** applies just that block of lines.
+2. After uploading edits on another device, click **Pull** before editing here. If this computer already has edits to the same note, stage your version and click **Commit staged locally** first. Pull merges from the configured upstream. Open any conflicted note, edit the text, stage the resolution and click **Sync**. An automatic clean merge can be sent with **Push local commits**.
+3. **Sync** commits the staging area and pushes to the current branch's upstream. Later edits stay in the working tree. Previously unpushed commits on the branch travel with the push. After a network failure, click **Sync** to retry the same commit. **Push local commits** sends an already-committed revision. **Commit and sync the entire checkout** is a separate command for intentionally including all changes.
+4. **Pull when opening this vault** attempts a fast-forward on startup when the worktree is clean. Ordinary Sync leaves pulling to you. **View note history** also works offline in a checkout using the local Git log.
 
-**Receive changes** uses Git Pull for the checkout's active branch and configured upstream. Git controls automatic pulls on this computer. The separate GitHub connection is still used for note history. On a phone, the regular download and selective upload preview continue to use the private GitHub branch.
+On iPhone and iPad, open **Review changes** to compare Markdown paragraphs and choose the files to upload. The existing vault, connection and merge baseline continue to work after updating. Each phone uses the GitHub API and requires no local clone.
 
 ## What travels
 
@@ -46,7 +51,7 @@ With an empty staging area, Sync normally prompts you to stage changes. If its p
 
 ## Network and privacy
 
-The plugin contacts `api.github.com` when you connect, sync, view note history or restore a revision. Downloads use your chosen private repository. Uploading selected files requires a manual sync. The plugin verifies downloaded Git blobs and checks the expected branch revision before updating it. A newer push triggers a fresh comparison.
+In direct GitHub mode the plugin contacts `api.github.com` when you connect, sync, view note history or restore a revision. On desktop it launches the installed `git` executable for checkout operations. Pull and push connect to the remote configured in that checkout using the computer’s Git credentials. Downloads use your chosen private repository. Uploading selected files requires a manual sync. The plugin verifies downloaded Git blobs and checks the expected branch revision before updating it. A newer push triggers a fresh comparison.
 
 Your token is kept in Obsidian's secret storage on the device. The connection and last-seen file revisions are local to the vault. The plugin has no telemetry, analytics or intermediary server.
 
@@ -70,4 +75,4 @@ Download `main.js` from the release you want to install, then run this command i
 gh attestation verify main.js --repo feichai0017/vault-branch-sync --signer-workflow feichai0017/vault-branch-sync/.github/workflows/release-provenance.yml --deny-self-hosted-runners
 ```
 
-Publish each GitHub release with `main.js` and `manifest.json` attached. GitHub Actions rebuilds the tagged source, runs the tests, and signs the SHA-256 digest only if the build matches the published `main.js` byte for byte. To backfill a published release, run **Release provenance** from the Actions tab and enter its tag. The signed record includes the source commit used for the rebuild. [Release workflow](.github/workflows/release-provenance.yml)
+Publish each GitHub release with `main.js`, `manifest.json` and `styles.css` attached. GitHub Actions rebuilds the tagged source, runs the tests, and signs the SHA-256 digest only if the build matches the published `main.js` byte for byte. To backfill a published release, run **Release provenance** from the Actions tab and enter its tag. The signed record includes the source commit used for the rebuild. [Release workflow](.github/workflows/release-provenance.yml)

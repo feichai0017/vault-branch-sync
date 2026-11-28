@@ -1,9 +1,9 @@
 {
   "id": "vault-branch-sync",
   "name": "Vault Branch Sync",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "minAppVersion": "1.11.4",
-  "description": "Sync notes and attachments with a private GitHub branch on desktop and mobile, and keep both copies when edits conflict.",
+  "description": "Review and stage notes in a desktop Git checkout, or sync selected files with a private GitHub branch on mobile.",
   "author": "feichai0017",
   "authorUrl": "https://github.com/feichai0017",
   "isDesktopOnly": false
