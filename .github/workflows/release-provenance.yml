@@ -1,5 +1,5 @@
 name: Release provenance
-run-name: Attest main.js for ${{ github.event.release.tag_name || inputs.tag }}
+run-name: Attest release assets for ${{ github.event.release.tag_name || inputs.tag }}
 
 on:
   release:
@@ -27,6 +27,7 @@ jobs:
       contents: read
     outputs:
       digest: ${{ steps.compare.outputs.digest }}
+      styles_digest: ${{ steps.compare.outputs.styles_digest }}
       commit: ${{ steps.source.outputs.commit }}
     steps:
       - name: Validate the release tag
@@ -65,7 +66,7 @@ jobs:
           rm -f -- main.js
           npm run build
 
-      - name: Compare with the published main.js
+      - name: Compare the published plugin files
         id: compare
         env:
           GH_TOKEN: ${{ github.token }}
@@ -75,6 +76,13 @@ jobs:
           cmp main.js "$RUNNER_TEMP/release/main.js"
           digest=$(sha256sum main.js | cut -d ' ' -f 1)
           echo "digest=sha256:$digest" >> "$GITHUB_OUTPUT"
+          if git cat-file -e HEAD:styles.css; then
+            gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern styles.css --dir "$RUNNER_TEMP/release"
+            git show HEAD:styles.css > "$RUNNER_TEMP/source-styles.css"
+            cmp "$RUNNER_TEMP/source-styles.css" "$RUNNER_TEMP/release/styles.css"
+            digest=$(sha256sum "$RUNNER_TEMP/source-styles.css" | cut -d ' ' -f 1)
+            echo "styles_digest=sha256:$digest" >> "$GITHUB_OUTPUT"
+          fi
 
   attest:
     needs: rebuild
@@ -115,10 +123,19 @@ jobs:
               }
             }' > "$RUNNER_TEMP/provenance.json"
 
-      - name: Sign and publish build provenance
+      - name: Sign the rebuilt JavaScript
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: main.js
           subject-digest: ${{ needs.rebuild.outputs.digest }}
+          predicate-type: ${{ github.event_name == 'workflow_dispatch' && 'https://slsa.dev/provenance/v1' || '' }}
+          predicate-path: ${{ github.event_name == 'workflow_dispatch' && format('{0}/provenance.json', runner.temp) || '' }}
+
+      - name: Sign the tagged stylesheet
+        if: needs.rebuild.outputs.styles_digest != ''
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: styles.css
+          subject-digest: ${{ needs.rebuild.outputs.styles_digest }}
           predicate-type: ${{ github.event_name == 'workflow_dispatch' && 'https://slsa.dev/provenance/v1' || '' }}
           predicate-path: ${{ github.event_name == 'workflow_dispatch' && format('{0}/provenance.json', runner.temp) || '' }}

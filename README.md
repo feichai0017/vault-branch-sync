@@ -75,4 +75,6 @@ Download `main.js` from the release you want to install, then run this command i
 gh attestation verify main.js --repo feichai0017/vault-branch-sync --signer-workflow feichai0017/vault-branch-sync/.github/workflows/release-provenance.yml --deny-self-hosted-runners
 ```
 
+The same verification command accepts `styles.css`. The workflow compares the published stylesheet against the tagged source and signs its digest.
+
 Publish each GitHub release with `main.js`, `manifest.json` and `styles.css` attached. GitHub Actions rebuilds the tagged source, runs the tests, and signs the SHA-256 digest only if the build matches the published `main.js` byte for byte. To backfill a published release, run **Release provenance** from the Actions tab and enter its tag. The signed record includes the source commit used for the rebuild. [Release workflow](.github/workflows/release-provenance.yml)

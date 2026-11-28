@@ -57,4 +57,6 @@ iPhone 和 iPad 直接点**预览同步改动**，展开**比较段落**，勾�
 gh attestation verify main.js --repo feichai0017/vault-branch-sync --signer-workflow feichai0017/vault-branch-sync/.github/workflows/release-provenance.yml --deny-self-hosted-runners
 ```
 
+把命令中的文件名换成 `styles.css` 可以验证样式文件。工作流会逐字节比较发布附件和源码标签中的样式，再为其摘要签发证明。
+
 发版时，把 `main.js`、`manifest.json` 和 `styles.css` 一起附在 GitHub Release 里。发布后，GitHub Actions 自动检出对应标签、运行测试并重新构建。只有构建产物和发布的 `main.js` 逐字节一致，才会为它的 SHA-256 摘要签发证明。要给旧版本补签，可以在 Actions 的 **Release provenance** 里填写已发布的标签。签名记录里可以查到重建使用的源码提交。[发版工作流](.github/workflows/release-provenance.yml)
