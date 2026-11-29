@@ -1,7 +1,7 @@
 {
   "id": "vault-branch-sync",
   "name": "Vault Branch Sync",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "minAppVersion": "1.11.4",
   "description": "Review and stage notes in a desktop Git checkout, or sync selected files with a private GitHub branch on mobile.",
   "author": "feichai0017",

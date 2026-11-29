@@ -80,6 +80,21 @@ export class VaultGit {
         return this.raw(["rm", "--cached", "-f", "--", path]);
     }
 
+    async setAllStaged(staged, reviewed) {
+        if (!reviewed.length) return;
+        const group = staged ? "unstaged" : "staged";
+        const current = (await this.status())[group];
+        const paths = new Map(reviewed.map(entry => [vaultPath(entry.path), entry.code]));
+        if (paths.size !== current.length || current.some(entry => paths.get(entry.path) !== entry.code)) {
+            throw new Error(t("The file list changed. Review the refreshed list and try again.", "文件列表已变化，请核对刷新后的列表再操作。"));
+        }
+        // NUL-delimited literal pathspecs cover deletions and unusual names in a single index update.
+        const input = [...paths.keys()].join("\0") + "\0";
+        let args = ["add", "-A"];
+        if (!staged) args = await this.hasRef("HEAD") ? ["restore", "--staged"] : ["rm", "--cached", "-f"];
+        await this.raw([...args, "--pathspec-from-file=-", "--pathspec-file-nul"], {input});
+    }
+
     async diff(path, group, code) {
         vaultPath(path);
         const args = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--submodule=short"];

@@ -1,33 +1,45 @@
-import {ItemView, setIcon, setTooltip} from "obsidian";
+import {ItemView} from "obsidian";
 import {patchHunks} from "./native-git.js";
-import {t} from "./review.js";
+import {fileRow, panelLabel, receiveLabel, t, uploadLabel} from "./review.js";
+import {hasPendingPush} from "./desktop-git.js";
 
 export const changesViewType = "vault-branch-sync-changes";
 
-function action(parent, title, callback, icon) {
-    const button = parent.createEl("button", {text: icon ? "" : title, attr: {type: "button", "aria-label": title}});
-    if (icon) { button.addClass("clickable-icon"); setIcon(button, icon); setTooltip(button, title); }
+function action(parent, title, callback) {
+    const button = parent.createEl("button", {text: title, attr: {type: "button", "aria-label": title}});
     button.addEventListener("click", callback);
     return button;
 }
 
 export class ChangesView extends ItemView {
-    constructor(leaf, plugin) { super(leaf); this.plugin = plugin; this.request = 0; }
+    constructor(leaf, plugin) { super(leaf); this.plugin = plugin; this.request = 0; this.openConfig = new Set(); }
     getViewType() { return changesViewType; }
-    getDisplayText() { return t("Vault changes", "笔记更改"); }
+    getDisplayText() { return panelLabel(); }
     getIcon() { return "git-pull-request"; }
 
     async onOpen() {
         this.contentEl.addClass("vbs-changes");
-        const bar = this.contentEl.createDiv({cls: "vbs-actions"});
-        action(bar, t("Pull", "拉取"), () => this.plugin.run(false));
-        action(bar, "Sync", () => this.plugin.run(true)).addClass("mod-cta");
-        action(bar, t("Commit staged locally", "仅提交暂存"), () => this.plugin.perform("commit"));
-        action(bar, t("Push local commits", "推送本地提交"), () => this.plugin.perform("push"));
-        action(bar, t("Refresh", "刷新"), () => this.refresh(), "refresh-cw");
-        this.branch = this.contentEl.createDiv({cls: "vbs-branch"});
-        this.list = this.contentEl.createDiv();
-        this.detail = this.contentEl.createDiv({cls: "vbs-detail"});
+        this.panel = this.contentEl.createEl("fieldset", {cls: "vbs-panel"});
+        this.panel.setAttribute("aria-label", panelLabel());
+        const bar = this.panel.createDiv({cls: "vbs-actions"});
+        action(bar, receiveLabel(), () => this.plugin.run(false));
+        this.upload = action(bar, uploadLabel(0), () => this.plugin.run(true));
+        this.upload.addClass("mod-cta");
+        this.upload.disabled = true;
+        const more = this.panel.createEl("details", {cls: "vbs-more"});
+        more.createEl("summary", {text: t("More Git actions", "更多 Git 操作")});
+        const extras = more.createDiv({cls: "vbs-actions"});
+        action(extras, t("Commit locally", "仅提交到本机"), () => this.plugin.perform("commit"));
+        action(extras, t("Push local commits", "推送已有提交"), () => this.plugin.perform("push"));
+        action(extras, t("Refresh", "刷新"), () => this.refresh());
+        this.branch = this.panel.createDiv({cls: "vbs-branch"});
+        const bulk = this.panel.createDiv({cls: "vbs-actions vbs-bulk"});
+        this.stageAll = action(bulk, t("Stage all", "全部暂存"), () => this.plugin.perform("stage-all", this.status.unstaged));
+        this.unstageAll = action(bulk, t("Unstage all", "取消全部暂存"), () => this.plugin.perform("unstage-all", this.status.staged));
+        this.stageAll.title = t("Select all listed changes, including settings and deletions, for the next upload.", "选中列表里的所有改动，包括配置和删除项。上传前可以取消暂存。");
+        this.stageAll.disabled = this.unstageAll.disabled = true;
+        this.list = this.panel.createDiv();
+        this.detail = this.panel.createDiv({cls: "vbs-detail"});
         const win = this.contentEl.ownerDocument.defaultView;
         const schedule = () => {
             win.clearTimeout(this.timer);
@@ -40,13 +52,60 @@ export class ChangesView extends ItemView {
     }
 
     async onClose() { this.request++; this.list = null; }
-    select(path, group) { this.selection = {path, group}; return this.refresh(); }
+    select(path, group) {
+        this.selection = {path, group};
+        if (path.startsWith(this.app.vault.configDir + "/")) this.openConfig.add(group);
+        return this.refresh();
+    }
+
+    setBusy(value) { if (this.panel) this.panel.disabled = value; }
+
+    renderGroup(group, title, entries) {
+        if (!entries.length) return;
+        this.list.createEl("h4", {text: title + " · " + entries.length});
+        const prefix = this.app.vault.configDir + "/";
+        const config = entries.filter(entry => entry.path.startsWith(prefix));
+        for (const entry of entries) if (!entry.path.startsWith(prefix)) this.renderEntry(this.list, group, entry);
+        if (!config.length) return;
+        const details = this.list.createEl("details", {cls: "vbs-config"});
+        const deletes = config.filter(entry => entry.code === "D").length;
+        const count = t("Obsidian settings", "Obsidian 配置") + " · " + config.length;
+        details.createEl("summary", {text: count + (deletes ? t(" · deletions ", " · 删除 ") + deletes : "")});
+        details.open = this.openConfig.has(group);
+        details.addEventListener("toggle", () => {
+            if (!details.isConnected) return;
+            if (details.open) this.openConfig.add(group);
+            else this.openConfig.delete(group);
+        });
+        for (const entry of config) this.renderEntry(details, group, entry);
+    }
+
+    renderEntry(parent, group, entry) {
+        const {path, code} = entry;
+        const staged = group === "staged", conflict = group === "conflicted";
+        const names = {"?": t("New", "新增"), A: t("New", "新增"), M: t("Modified", "修改"), D: t("Deleted", "删除"), T: t("Type changed", "类型变更")};
+        const label = staged ? t("Unstage file", "取消暂存") : t("Stage file", "暂存文件");
+        const {row} = fileRow(parent, path, conflict ? t("Conflict", "冲突") : (names[code] || code), {
+            checked: staged, checkLabel: label,
+            open: () => {
+                if (this.selection?.path === path && this.selection.group === group) { this.selection = null; return this.refresh(); }
+                return this.select(path, group);
+            },
+            onCheck: conflict ? null : () => this.plugin.perform(staged ? "unstage" : "stage", path)
+        });
+        if (conflict) action(row, t("Mark resolved", "标记已解决"), () => this.plugin.perform("stage", path));
+        if (this.selection?.path === path && this.selection.group === group) {
+            row.addClass("is-selected");
+            row.after(this.detail);
+        }
+    }
 
     async refresh() {
         if (!this.list) return;
         const request = ++this.request;
         const plugin = this.plugin;
         if (!plugin.usesDesktopGit()) {
+            this.stageAll.disabled = this.unstageAll.disabled = this.upload.disabled = true;
             this.branch.setText(t("Enable the desktop checkout in settings to review the Git index.", "请在设置中启用本地 Git 工作区。"));
             this.list.empty(); this.detail.empty(); return;
         }
@@ -54,29 +113,30 @@ export class ChangesView extends ItemView {
             const repo = await plugin.desktop();
             const status = await repo.status();
             if (request !== this.request) return;
-            this.branch.setText(status.branch);
-            const groups = [
-                ["conflicted", t("Conflicts", "冲突")], ["staged", t("Staged", "已暂存")], ["unstaged", t("Changes", "未暂存")]
-            ];
-            this.list.empty(); this.detail.empty();
-            let selected;
-            for (const [group, title] of groups) {
-                const entries = status[group];
-                if (!entries.length) continue;
-                this.list.createEl("h4", {text: title + " · " + entries.length});
-                for (const entry of entries) {
-                    const row = this.list.createDiv({cls: "vbs-file"});
-                    const path = action(row, entry.path, () => this.select(entry.path, group));
-                    path.addClass("vbs-path"); path.title = entry.path;
-                    row.createEl("small", {text: entry.code});
-                    const staged = group === "staged";
-                    const label = staged ? t("Unstage file", "取消暂存") : group === "conflicted" ? t("Mark resolved", "标记已解决") : t("Stage file", "暂存文件");
-                    action(row, label + " · " + entry.path, () => plugin.perform(staged ? "unstage" : "stage", entry.path), staged ? "minus" : "plus");
-                    if (this.selection?.path === entry.path && this.selection.group === group) {
-                        selected = entry; row.addClass("is-selected");
-                    }
-                }
+            const count = status.staged.length;
+            let pending = false, merging = false;
+            if (!count && !status.conflicted.length) {
+                const [branch, merge] = await Promise.all([
+                    repo.raw(["symbolic-ref", "--quiet", "HEAD"], {allowedCode: 1}), repo.hasRef("MERGE_HEAD")
+                ]);
+                if (request !== this.request) return;
+                pending = hasPendingPush(plugin.app, branch.trim());
+                merging = merge;
             }
+            this.status = status;
+            this.stageAll.disabled = !status.unstaged.length;
+            this.unstageAll.disabled = !count;
+            const label = merging ? t("Upload merge commit", "上传合并提交") : pending ? t("Retry push", "重试推送") : uploadLabel(count);
+            this.upload.setText(label);
+            this.upload.setAttribute("aria-label", label);
+            this.upload.disabled = Boolean(status.conflicted.length || plugin.gitPrefs.disablePush || (!count && !pending && !merging));
+            this.branch.setText(status.branch.replace("...", " → "));
+            this.panel.appendChild(this.detail);
+            this.list.empty(); this.detail.empty();
+            this.renderGroup("conflicted", t("Conflicts", "冲突"), status.conflicted);
+            this.renderGroup("unstaged", t("Not staged", "未暂存"), status.unstaged);
+            this.renderGroup("staged", t("Staged", "已暂存"), status.staged);
+            const selected = this.selection && status[this.selection.group].find(entry => entry.path === this.selection.path);
             if (!status.staged.length && !status.unstaged.length && !status.conflicted.length) {
                 this.list.createEl("p", {text: t("Working tree clean.", "工作区干净。")});
             }

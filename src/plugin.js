@@ -5,7 +5,7 @@ import {ChangesView, changesViewType} from "./changes-view.js";
 import {relatedFigures} from "./attachments.js";
 import {compareNote, isMarkdownNote} from "./compare.js";
 import {NoteHistory} from "./history-modal.js";
-import {SyncReview, t} from "./review.js";
+import {panelLabel, receiveLabel, SyncReview, t} from "./review.js";
 import {HeadMoved, synchronize} from "./engine.js";
 import {GitHub} from "./github.js";
 import {branchName, fileScope, repositoryName, sameTarget} from "./target.js";
@@ -66,6 +66,11 @@ class Settings extends PluginSettingTab {
         const el = this.containerEl, plugin = this.plugin, current = plugin.connection();
         el.empty();
         const native = plugin.usesDesktopGit();
+        new Setting(el).setName(t("Sync notes", "同步笔记"))
+            .setDesc(native ? t("Select files or stage all, then upload the selection.", "勾选文件或全部暂存，再上传所选。")
+                : t("Review incoming changes and select files to upload.", "查看待接收的更新，勾选要上传的文件。"))
+            .addButton(b => b.setButtonText(t("Open sync panel", "打开同步面板")).setCta().onClick(() => plugin.openChanges()))
+            .addButton(b => b.setButtonText(receiveLabel()).onClick(() => plugin.run(false)));
         if (!Platform.isMobile) {
             new Setting(el).setName(t("Use the local Git checkout", "使用本地 Git 工作区"))
                 .setDesc(t("Review changes and stage files with the system Git installed on this computer.", "用这台电脑的系统 Git 查看差异、暂存和同步笔记。"))
@@ -81,14 +86,12 @@ class Settings extends PluginSettingTab {
         }
         if (native) {
             new Setting(el).setName(t("Pull when opening this vault", "打开笔记库时拉取"))
-                .setDesc(t("Fast-forward a clean checkout on startup. Review diverging branches in the changes panel.", "启动时只快进干净的工作区。有本地修改或分支分叉时，请到更改面板手动拉取。"))
+                .setDesc(t("Fast-forward a clean checkout on startup. If you have local changes or the branches have diverged, use Receive updates in the sync panel.", "启动时会快进干净的工作区。有本地改动或分支分叉时，可在同步面板点「接收更新」。"))
                 .addToggle(toggle => toggle.setValue(plugin.gitPrefs.pullOnOpen).onChange(value => plugin.setGitPref("pullOnOpen", value)));
             new Setting(el).setName(t("Commit message", "提交说明")).setDesc(t("Use {{date}} for the current date and time.", "用 {{date}} 插入当前日期和时间。"))
                 .addText(input => input.setValue(plugin.gitPrefs.message).onChange(value => plugin.setGitPref("message", value)));
             new Setting(el).setName(t("Allow pushing this checkout", "允许推送本地提交"))
                 .addToggle(toggle => toggle.setValue(!plugin.gitPrefs.disablePush).onChange(value => plugin.setGitPref("disablePush", !value)));
-            new Setting(el).setName(t("Vault changes", "笔记更改"))
-                .addButton(b => b.setButtonText(t("Open changes panel", "打开更改面板")).setCta().onClick(() => plugin.openChanges()));
         } else this.showConnection(el, plugin, current);
         if (!native) new Setting(el).setName(t("Receive when opening or returning to this vault", "打开笔记库或回到前台时自动接收"))
             .setDesc(t("On this device, download GitHub changes and leave conflicts for review. Uploads are always manual.",
@@ -99,12 +102,6 @@ class Settings extends PluginSettingTab {
             }));
         this.statusSetting = new Setting(el).setName(t("Sync status on this device", "本设备同步状态"));
         plugin.refreshStatus();
-        new Setting(el).setName(t("Sync vault", "同步笔记"))
-            .setDesc(native ? t("Stage files or hunks in the changes panel first. A failed push keeps the commit for a retry.", "先在更改面板暂存文件或段落。推送失败时，提交会保留在本机供重试。")
-                : t("Review incoming changes and choose the local files to commit together.", "预览待接收的改动，并勾选本次一起提交的文件。"))
-            .addButton(b => b.setButtonText(native ? t("Commit staged and push", "提交已暂存的改动并推送") : t("Review changes", "预览同步改动"))
-                .onClick(() => plugin.run(true)))
-            .addButton(b => b.setButtonText(native ? t("Git pull", "用 Git 拉取") : t("Receive changes", "仅接收")).onClick(() => plugin.run(false)));
     }
 
     showConnection(el, plugin, current) {
@@ -136,7 +133,7 @@ class Settings extends PluginSettingTab {
                 try {
                     await plugin.connect(repoInput.getValue(), branchInput.getValue(), tokenInput.getValue(), share);
                     tokenInput.setValue(""); this.display();
-                    new Notice(t("Connected. Use Receive changes to download this branch.", "已连接。点「仅接收」下载这个分支。"));
+                    new Notice(t("Connected. Choose Receive updates to download the branch.", "已连接。点「接收更新」下载这个分支。"));
                 } catch (error) { new Notice(error.message, 10000); }
                 finally {button.setDisabled(false);}
             }));
@@ -156,7 +153,7 @@ export default class VaultBranchSync extends Plugin {
         if (!Platform.isMobile) {
             this.statusBar = this.addStatusBarItem();
             this.registerView(changesViewType, leaf => new ChangesView(leaf, this));
-            this.addCommand({id: "open-changes", name: t("Open changes panel", "打开更改面板"), callback: () => this.openChanges()});
+            this.addCommand({id: "open-changes", name: t("Open sync panel", "打开同步面板"), callback: () => this.openChanges()});
             this.addCommand({id: "sync-all", name: t("Commit and sync the entire checkout", "提交并同步整个工作区"),
                 checkCallback: checking => {
                     if (!this.usesDesktopGit()) return false;
@@ -269,6 +266,7 @@ export default class VaultBranchSync extends Plugin {
         if (!this.usesDesktopGit() || !this.active) return;
         if (this.busy) { if (action !== "startup") new Notice(t("A Git operation is in progress.", "正在执行 Git 操作。")); return; }
         this.busy = true;
+        for (const leaf of this.app.workspace.getLeavesOfType(changesViewType)) leaf.view.setBusy?.(true);
         try {
             const git = await this.desktop();
             const view = this.app.workspace.getActiveViewOfType(TextFileView);
@@ -282,6 +280,8 @@ export default class VaultBranchSync extends Plugin {
             switch (action) {
                 case "stage": await git.stage(args[0]); break;
                 case "unstage": await git.unstage(args[0]); break;
+                case "stage-all": await git.setAllStaged(true, args[0]); break;
+                case "unstage-all": await git.setAllStaged(false, args[0]); break;
                 case "hunk": await git.applyHunk(...args); break;
                 case "sync": result = await syncStaged(this.app, git, message); break;
                 case "push": result = await pushCurrent(this.app, git); break;
@@ -292,7 +292,7 @@ export default class VaultBranchSync extends Plugin {
                 case "pull":
                     try { await git.pull(); }
                     catch (error) {
-                        if ((await git.status()).conflicted.length) throw new Error(t("Pull needs a merge. Open the conflicted files, edit, stage and sync.", "拉取遇到冲突。打开冲突文件，整理正文并暂存，再点 Sync。"));
+                        if ((await git.status()).conflicted.length) throw new Error(t("Pull needs a merge. Open the conflicted files, edit, stage and sync.", "拉取遇到冲突。打开冲突文件，整理正文并标记已解决，再上传。"));
                         throw error;
                     }
                     result = t("Pull complete.", "拉取完成。");
@@ -323,7 +323,13 @@ export default class VaultBranchSync extends Plugin {
             if (this.active && action !== "startup") new Notice(error.message, 10000);
         } finally {
             this.busy = false;
-            if (this.active) { this.refreshStatus(); this.refreshViews(); }
+            if (this.active) {
+                this.refreshStatus();
+                for (const leaf of this.app.workspace.getLeavesOfType(changesViewType)) {
+                    leaf.view.setBusy?.(false);
+                    void leaf.view.refresh?.();
+                }
+            }
         }
     }
 
@@ -338,7 +344,7 @@ export default class VaultBranchSync extends Plugin {
     }
 
     statusText() {
-        if (this.usesDesktopGit()) return this.gitError || t("Local Git checkout · Open changes to review, stage, pull and sync.", "本地 Git 工作区 · 打开更改面板可查看差异、暂存、拉取和同步。");
+        if (this.usesDesktopGit()) return this.gitError || t("Local Git checkout · Open changes to review, stage, pull and sync.", "本地 Git 工作区 · 在同步面板勾选文件或全部暂存，再上传所选。");
         const status = this.app.loadLocalStorage(statusKey);
         let text = t("No sync recorded on this device yet.", "本设备尚无同步记录。");
         if (status?.lastSuccess) text = t("Last successful sync", "上次成功同步") + " · " + new Date(status.lastSuccess).toLocaleString(getLanguage());
@@ -354,8 +360,7 @@ export default class VaultBranchSync extends Plugin {
 
     refreshStatus() {
         const text = this.statusText();
-        if (this.ribbon) setTooltip(this.ribbon, this.usesDesktopGit() ? t("Open changes panel", "打开更改面板")
-            : t("Sync vault with GitHub", "同步笔记到 GitHub"), {placement: "right"});
+        if (this.ribbon) setTooltip(this.ribbon, panelLabel(), {placement: "right"});
         this.settingsTab?.statusSetting?.setDesc(text);
         if (this.statusBar) {
             if (this.usesDesktopGit()) {

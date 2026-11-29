@@ -261,3 +261,73 @@ test("startup pull fast-forwards a clean checkout and skips in-progress edits", 
     await plugin.perform("startup");
     assert.equal(await readFile(join(folder, "Phone.md"), "utf8"), "from phone\n");
 });
+
+test("Stage all and Unstage all use only the real index, handle deletion and literal names, and preserve working files", async t => {
+    const {plugin, repo, git, remote, file, folder} = await checkout(t);
+    const name = "-草稿 [2026]\nA.md";
+    await rm(join(folder, "Paper.md"));
+    await file(name, "offline draft\n");
+    await file(":(glob)*.md", "literal name");
+    const before = (await repo.status()).unstaged;
+    assert.equal(before.length, 3);
+    const head = await repo.head();
+    await plugin.perform("stage-all", before);
+    let status = await repo.status();
+    assert.equal(status.unstaged.length, 0);
+    assert.equal(status.staged.length, 3);
+    assert.equal(await repo.head(), head);
+    assert.equal((await remote("rev-parse", "reading/main")).trim(), head);
+    await file(name, "edited after staging\n");
+    await plugin.perform("unstage-all", status.staged);
+    status = await repo.status();
+    assert.equal(status.staged.length, 0);
+    assert.equal(status.unstaged.length, 3);
+    assert.equal(await readFile(join(folder, name), "utf8"), "edited after staging\n");
+    await assert.rejects(access(join(folder, "Paper.md")));
+    assert.equal((await git("rev-parse", "HEAD")).trim(), head);
+});
+
+test("a changed list cannot stage a newly appeared draft or an unreviewed deletion", async t => {
+    const {repo, file, folder} = await checkout(t);
+    await file("Paper.md", "first change");
+    const before = (await repo.status()).unstaged;
+    await file("New.md", "private");
+    await assert.rejects(repo.setAllStaged(true, before), /file list changed/);
+    assert.equal((await repo.status()).staged.length, 0);
+    const updated = (await repo.status()).unstaged;
+    await rm(join(folder, "Paper.md"));
+    await assert.rejects(repo.setAllStaged(true, updated), /file list changed/);
+    assert.equal((await repo.status()).staged.length, 0);
+    await repo.setAllStaged(true, []);
+    assert.equal((await repo.status()).staged.length, 0);
+});
+
+test("bulk staging leaves an unresolved merge for individual review", async t => {
+    const {plugin, repo, git, file} = await checkout(t);
+    await git("checkout", "-b", "other");
+    await file("Paper.md", "their side");
+    await git("commit", "-am", "Other");
+    await git("checkout", "main");
+    await file("Paper.md", "our side");
+    await git("commit", "-am", "Local");
+    await assert.rejects(git("merge", "other"));
+    await file("Side.md", "unrelated");
+    const before = await repo.status();
+    assert.equal(before.conflicted.length, 1);
+    await plugin.perform("stage-all", before.unstaged);
+    const after = await repo.status();
+    assert.equal(after.conflicted[0].path, "Paper.md");
+    assert.equal(after.staged[0].path, "Side.md");
+});
+
+test("unstage all on an unborn branch leaves new notes on disk", async t => {
+    const {repo, git, file, folder} = await checkout(t);
+    await git("switch", "--orphan", "new-vault");
+    await file("First.md", "original");
+    await repo.setAllStaged(true, (await repo.status()).unstaged);
+    await file("First.md", "continued writing");
+    await repo.setAllStaged(false, (await repo.status()).staged);
+    assert.equal((await repo.status()).staged.length, 0);
+    assert.equal((await repo.status()).unstaged[0].code, "?");
+    assert.equal(await readFile(join(folder, "First.md"), "utf8"), "continued writing");
+});

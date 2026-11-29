@@ -3,6 +3,32 @@ import {isMarkdownNote} from "./compare.js";
 
 export const t = (en, zh) => getLanguage().startsWith("zh") ? zh : en;
 
+export const uploadLabel = count => t("Upload selected", "上传所选") + " (" + count + ")";
+export const receiveLabel = () => t("Receive updates", "接收更新");
+export const panelLabel = () => t("Sync changes", "同步更改");
+
+export function fileRow(parent, path, status, options) {
+    const row = parent.createDiv({cls: "vbs-file"});
+    let checkbox;
+    if (options.onCheck) {
+        checkbox = row.createEl("input", {attr: {type: "checkbox", "aria-label": options.checkLabel + " · " + path}});
+        checkbox.checked = Boolean(options.checked);
+        checkbox.addEventListener("change", () => options.onCheck(checkbox.checked));
+    }
+    const name = row.createEl(options.open ? "button" : "span", {cls: "vbs-file-name"});
+    name.title = path;
+    if (options.open) {
+        name.type = "button";
+        name.setAttribute("aria-label", path);
+        name.addEventListener("click", options.open);
+    }
+    const slash = path.lastIndexOf("/");
+    name.createSpan({text: path.slice(slash + 1)});
+    if (slash >= 0) name.createEl("small", {text: path.slice(0, slash)});
+    row.createEl("small", {text: status, cls: "vbs-file-status"});
+    return {row, checkbox};
+}
+
 function editLabel(before, after) {
     if (!after) return t("Deleted", "删除");
     return before ? t("Modified", "修改") : t("Added", "新增");
@@ -56,8 +82,16 @@ export class SyncReview extends Modal {
     }
 
     onOpen() {
-        this.setTitle(t("Review sync changes", "预览同步改动"));
+        this.setTitle(panelLabel());
         const el = this.contentEl;
+        el.addClass("vbs-review");
+        this.actions = new Setting(el)
+            .addButton(b => b.setButtonText(t("Cancel", "取消")).onClick(() => this.close()))
+            .addButton(b => { this.applyButton = b.setButtonText(receiveLabel()).setCta().onClick(() => {
+                this.result = {selected: this.selected, conflicts: this.conflicts};
+                this.close();
+            }); });
+        this.actions.descEl.setAttribute("aria-live", "polite");
         if (this.plan.incoming.length) {
             const section = el.createEl("details");
             section.createEl("summary", {text: t("Receive from GitHub", "从 GitHub 接收") + " (" + this.plan.incoming.length + ")"});
@@ -74,13 +108,6 @@ export class SyncReview extends Modal {
                 "逐个选择要保留的版本。选「保留两份」会把本机副本存入 Sync conflicts，原路径采用 GitHub 版本。")});
             for (const change of this.plan.conflicts) this.showConflict(el, change);
         }
-        this.actions = new Setting(el)
-            .addButton(b => b.setButtonText(t("Cancel", "取消")).onClick(() => this.close()))
-            .addButton(b => { this.applyButton = b.setButtonText(t("Apply choices", "应用选择")).setCta().onClick(() => {
-                this.result = {selected: this.selected, conflicts: this.conflicts};
-                this.close();
-            }); });
-        this.actions.descEl.setAttribute("aria-live", "polite");
         this.updateCount();
     }
 
@@ -88,14 +115,13 @@ export class SyncReview extends Modal {
         if (!this.actions) return;
         const unresolved = [...this.conflicts.values()].some(choice => choice?.kind === "merge" &&
             choice.sides.some(side => !side));
-        this.applyButton.setDisabled(unresolved);
-        if (unresolved) {
-            this.actions.setDesc(t("Choose a version for each highlighted section.", "请为每处重叠修改选择一个版本。"));
-            return;
-        }
-        if (!this.plan.canSend) { this.actions.setDesc(""); return; }
-        const localConflicts = [...this.conflicts.values()].filter(choice => choice === "local" || choice?.send).length;
-        this.actions.setDesc(t("Files to commit", "本次提交的文件") + " · " + (this.selected.size + localConflicts));
+        const uploads = this.selected.size + [...this.conflicts.values()].filter(choice => choice === "local" || choice?.send).length;
+        const {incoming, conflicts} = this.plan;
+        const receiveOnly = !uploads && (incoming.length || conflicts.length);
+        this.applyButton.setButtonText(receiveOnly ? (conflicts.length ? t("Apply choices", "应用选择") : receiveLabel()) : uploadLabel(uploads));
+        this.applyButton.setDisabled(unresolved || (!receiveOnly && !uploads));
+        const incomingText = incoming.length ? t("Incoming files", "待接收文件") + " · " + incoming.length : "";
+        this.actions.setDesc(unresolved ? t("Choose a version for each overlapping edit.", "请为每处重叠修改选择一个版本。") : incomingText);
     }
 
     showOutgoing(el) {
@@ -115,7 +141,7 @@ export class SyncReview extends Modal {
                 new Setting(suggestions).setName(path).addButton(b => b.setButtonText(t("Include figure", "勾选配图"))
                     .onClick(() => {
                         this.selected.add(path);
-                        toggles.get(path).setValue(true);
+                        toggles.get(path).checked = true;
                         refreshFigures(); this.updateCount();
                     }));
             }
@@ -124,25 +150,27 @@ export class SyncReview extends Modal {
             this.selected.clear();
             for (const [path, toggle] of toggles) {
                 if (value) this.selected.add(path);
-                toggle.setValue(value);
+                toggle.checked = value;
             }
             refreshFigures(); this.updateCount();
         };
-        new Setting(el).setName(t("Commit to GitHub", "提交到 GitHub")).setHeading()
+        new Setting(el).setName(t("Select files", "选择文件")).setHeading()
             .addButton(b => b.setButtonText(t("Select all", "全选")).onClick(() => setAll(true)))
             .addButton(b => b.setButtonText(t("Clear selection", "清空选择")).onClick(() => setAll(false)));
         for (const change of this.plan.outgoing) {
             const group = el.createDiv();
-            new Setting(group).setName(change.path).setDesc(editLabel(change.before, change.here)).addToggle(toggle => {
-                toggles.set(change.path, toggle);
-                toggle.setValue(false).onChange(value => {
+            let comparison;
+            const {checkbox} = fileRow(group, change.path, editLabel(change.before, change.here), {
+                checkLabel: t("Select file", "选择文件"),
+                open: isMarkdownNote(change.path) ? () => { comparison.open = !comparison.open; } : null,
+                onCheck: value => {
                     if (value) this.selected.add(change.path);
                     else this.selected.delete(change.path);
                     refreshFigures(); this.updateCount();
-                });
-                toggle.toggleEl.setAttribute("aria-label", t("Commit ", "提交 ") + change.path);
+                }
             });
-            this.showComparison(group, change);
+            toggles.set(change.path, checkbox);
+            comparison = this.showComparison(group, change);
         }
     }
 
@@ -214,6 +242,7 @@ export class SyncReview extends Modal {
                 body.setText(error.message);
             }
         });
+        return details;
     }
 
     onClose() {
