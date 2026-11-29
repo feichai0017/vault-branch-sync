@@ -22,3 +22,8 @@
 .vbs-add { color: var(--text-success); }
 .vbs-remove { color: var(--text-error); }
 .vbs-range { color: var(--text-accent); }
+
+.vbs-review > .setting-item { flex-wrap: wrap; gap: var(--size-4-2); }
+.vbs-review > .setting-item .setting-item-control { flex-wrap: wrap; }
+.vbs-review > p:first-child { margin-top: 0; color: var(--text-muted); }
+.vbs-review .vbs-config { margin-block: var(--size-4-2); }

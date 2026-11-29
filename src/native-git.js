@@ -18,6 +18,11 @@ export function patchHunks(patch) {
     return patch.slice(start).split(/(?=^@@ )/m).map(body => ({body, patch: patch.slice(0, start) + body}));
 }
 
+async function stamp(adapter, path) {
+    const stat = await adapter.stat(path);
+    return stat ? [stat.type, stat.size, stat.mtime, stat.ctime].join("/") : null;
+}
+
 export class VaultGit {
     constructor(root) { this.root = root; }
 
@@ -28,7 +33,7 @@ export class VaultGit {
             const proc = execFile("git", ["--no-pager", "--literal-pathspecs", ...args], {
                 cwd: this.root, windowsHide: true, timeout: 120000,
                 encoding: options.binary ? "buffer" : "utf8", maxBuffer: options.limit || 16 * 1024 * 1024,
-                env: {...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", GIT_MERGE_AUTOEDIT: "no"}
+                env: {...process.env, ...(options.index ? {GIT_INDEX_FILE: options.index} : {}), GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", GIT_MERGE_AUTOEDIT: "no"}
             }, (err, stdout, stderr) => {
                 if (!err || err.code === options.allowedCode && options.allowedCode !== undefined) return resolve(stdout);
                 let message = String(stderr || "").trim().replace(/(https?:\/\/)[^/\s@]+@/gi, "$1");
@@ -89,7 +94,12 @@ export class VaultGit {
             throw new Error(t("The file list changed. Review the refreshed list and try again.", "文件列表已变化，请核对刷新后的列表再操作。"));
         }
         // NUL-delimited literal pathspecs cover deletions and unusual names in a single index update.
-        const input = [...paths.keys()].join("\0") + "\0";
+        return this.setPathsStaged(staged, [...paths.keys()]);
+    }
+
+    async setPathsStaged(staged, paths) {
+        if (!paths.length) return;
+        const input = paths.map(vaultPath).join("\0") + "\0";
         let args = ["add", "-A"];
         if (!staged) args = await this.hasRef("HEAD") ? ["restore", "--staged"] : ["rm", "--cached", "-f"];
         await this.raw([...args, "--pathspec-from-file=-", "--pathspec-file-nul"], {input});
@@ -127,6 +137,85 @@ export class VaultGit {
             throw new Error(t("Set an upstream remote branch before syncing.", "请先给当前 Git 分支设置远端跟踪分支。"));
         }
         return {branch, remote, ref};
+    }
+
+    async fetchTip(remote, ref) {
+        const fetched = "refs/vault-branch-sync/fetch/" + crypto.randomUUID();
+        await this.raw(["fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", remote, ref + ":" + fetched]);
+        const tip = (await this.raw(["rev-parse", "--verify", fetched + "^{commit}"])).trim();
+        await this.raw(["update-ref", "-d", fetched, tip]);
+        return tip;
+    }
+
+    async contains(ancestor, tip) {
+        try { await this.raw(["merge-base", "--is-ancestor", ancestor, tip]); return true; }
+        catch (error) { if (error.code === 1) return false; throw error; }
+    }
+
+    // Build a remote commit on the received tree at exactly the selected paths.
+    // The private index leaves the user's checkout and any local-only commits intact.
+    async selectedCommit(tip, head, paths, message) {
+        const allowed = new Set(paths.map(vaultPath));
+        const records = (await this.raw(["diff-tree", "--no-commit-id", "-r", "--raw", "--no-abbrev", "--no-renames", "-z", tip, head])).split("\0");
+        let entries = "";
+        for (let i = 0; i + 1 < records.length; i += 2) {
+            const path = records[i + 1];
+            if (!allowed.has(path)) continue;
+            const [, mode, , oid] = records[i].split(" ");
+            entries += mode + " " + oid + "\t" + path + "\0";
+        }
+        if (!entries) return tip;
+        const dir = (await this.raw(["rev-parse", "--absolute-git-dir"])).trimEnd();
+        const index = dir + "/vault-branch-sync-index-" + crypto.randomUUID();
+        try {
+            await this.raw(["read-tree", tip], {index});
+            await this.raw(["update-index", "-z", "--index-info"], {index, input: entries});
+            const tree = (await this.raw(["write-tree"], {index})).trim();
+            const changed = (await this.raw(["diff-tree", "--no-commit-id", "-r", "--name-only", "--no-renames", "-z", tip, tree])).split("\0").filter(Boolean);
+            if (changed.some(path => !allowed.has(path))) {
+                throw new Error(t("This file replaces a directory. Select the affected paths together.", "文件与目录互相替换，请一起勾选受影响的路径。"));
+            }
+            return (await this.raw(["commit-tree", tree, "-p", tip, "-m", message])).trim();
+        } finally {
+            await require("fs").promises.rm(index, {force: true});
+        }
+    }
+
+    async selection(adapter) {
+        const status = await this.status();
+        const branch = (await this.raw(["symbolic-ref", "--quiet", "HEAD"])).trim();
+        const head = await this.head(), merging = await this.hasRef("MERGE_HEAD");
+        if (merging || status.conflicted.length) return {branch, head, resolving: true, outgoing: [], selected: []};
+        const index = (await this.raw(["write-tree"])).trim();
+        const rows = new Map();
+        for (const [group, entries] of [["staged", status.staged], ["unstaged", status.unstaged]]) {
+            for (const entry of entries) {
+                if (rows.has(entry.path)) continue; // Preserve the index version of a partially staged note.
+                const {path, code} = entry;
+                rows.set(path, {path, group, code, before: code !== "?" && code !== "A", here: code !== "D"});
+            }
+        }
+        const outgoing = [...rows.values()];
+        if (adapter.stat) for (const row of outgoing) {
+            if (row.group === "unstaged") row.stamp = await stamp(adapter, row.path);
+        }
+        return {head, branch, index, outgoing, selected: status.staged.map(row => row.path)};
+    }
+
+    async applySelection(plan, selected, adapter) {
+        const stale = () => new Error(t("The selected files or Git index changed. Reopen the sync panel to review.", "所选文件或暂存区发生了变化，请重新打开同步面板核对。"));
+        const branch = (await this.raw(["symbolic-ref", "--quiet", "HEAD"])).trim();
+        if (branch !== plan.branch || await this.head() !== plan.head || (await this.raw(["write-tree"])).trim() !== plan.index) throw stale();
+        const add = [], remove = [];
+        const current = new Map((await this.status()).unstaged.map(row => [row.path, row.code]));
+        for (const row of plan.outgoing) {
+            if (row.group === "staged" && !selected.has(row.path)) remove.push(row.path);
+            if (row.group !== "unstaged" || !selected.has(row.path)) continue;
+            if (current.get(row.path) !== row.code || (adapter.stat && row.stamp !== await stamp(adapter, row.path))) throw stale();
+            add.push(row.path);
+        }
+        await this.setPathsStaged(false, remove);
+        await this.setPathsStaged(true, add);
     }
 
     pull(fastForwardOnly = false) {

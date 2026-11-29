@@ -10,7 +10,7 @@ await build({
     absWorkingDir: root,
     entryPoints: ["src/plugin.js"], outfile: "main.js",
     bundle: true, platform: "browser", format: "cjs", target: "safari15",
-    external: ["obsidian", "child_process"], legalComments: "none",
+    external: ["obsidian", "child_process", "fs"], legalComments: "none",
     banner: {js: "/* Includes node-ignore.\n" + license.trimEnd() + "\n\nIncludes node-diff3.\n" + diffLicense.trimEnd() + "\n*/"},
     footer: {js: "module.exports = module.exports.default;"}
 });

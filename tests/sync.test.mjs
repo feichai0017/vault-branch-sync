@@ -464,3 +464,74 @@ test("foreground checks skip file reads only for a completely received unchanged
     delete d.state.settled;
     assert.equal((await d.sync(r, auto)).received, 0); assert.equal(hints.at(-1), undefined);
 });
+
+test("the phone selector sends an automatically merged selection after receiving, leaving an unselected draft local", async t => {
+    const [r, phone] = await setup(t);
+    const {reviewSelection} = await import("../src/selection.js");
+    r.set("Paper.md", "one\n\ntwo\n\nthree"); await phone.sync(r);
+    await phone.file("Paper.md", "one\n\ntwo\n\nphone"); await phone.file("Draft.md", "private");
+    r.set("Paper.md", "Mac\n\ntwo\n\nthree"); r.set("New.md", "incoming");
+    let panels = 0;
+    const review = reviewSelection(async plan => {
+        panels++; assert.equal(plan.selection, true);
+        assert.deepEqual(plan.outgoing.map(change => change.path).sort(), ["Draft.md", "Paper.md"]);
+        return {selected: new Set(["Paper.md"])};
+    });
+    const commit = r.commit.bind(r);
+    r.commit = async (...args) => {
+        assert.equal(await phone.text("New.md"), "incoming");
+        assert.equal(await phone.text("Paper.md"), "Mac\n\ntwo\n\nphone");
+        return commit(...args);
+    };
+    const result = await phone.sync(r, {manualPanel: true, review});
+    assert.equal(panels, 1); assert.equal(result.merged, 1); assert.equal(result.sent, 1);
+    assert.equal(r.files.get("Paper.md"), oid("Mac\n\ntwo\n\nphone"));
+    assert.equal(r.files.has("Draft.md"), false);
+});
+
+test("a remote advance while the phone selector is open retains exactly the original checked paths", async t => {
+    const [r, phone] = await setup(t);
+    const {reviewSelection} = await import("../src/selection.js");
+    await phone.sync(r); await phone.file("Approved.md", "approved");
+    let panels = 0;
+    const review = reviewSelection(async plan => {
+        assert.equal(plan.selection, true); panels++;
+        r.set("Mac.md", "arrived during selection"); await phone.file("Later.md", "not reviewed");
+        return {selected: new Set(["Approved.md"])};
+    });
+    await assert.rejects(phone.sync(r, {manualPanel: true, review}), HeadMoved);
+    const result = await phone.sync(r, {manualPanel: true, review});
+    assert.equal(panels, 1); assert.equal(result.sent, 1);
+    assert.equal(await phone.text("Mac.md"), "arrived during selection");
+    assert.equal(r.files.has("Later.md"), false);
+});
+
+test("phone overlapping changes open a resolver only after Sync and cancel stops all publishing", async t => {
+    const [r, phone] = await setup(t);
+    const {reviewSelection} = await import("../src/selection.js");
+    r.set("Clash.md", "original"); await phone.sync(r);
+    await phone.file("Clash.md", "phone"); await phone.file("Other.md", "also selected"); r.set("Clash.md", "Mac");
+    let calls = [];
+    const show = async plan => {
+        calls.push(plan.selection ? "select" : "resolve");
+        if (plan.selection) return {selected: new Set(["Clash.md", "Other.md"])};
+        assert.deepEqual([...plan.allowedUploads].sort(), ["Clash.md", "Other.md"]);
+        return null;
+    };
+    const result = await phone.sync(r, {manualPanel: true, review: reviewSelection(show)});
+    assert.ok(result.canceled); assert.deepEqual(calls, ["select", "resolve"]); assert.equal(r.files.has("Other.md"), false);
+    const resolved = await phone.sync(r, {manualPanel: true, review: reviewSelection(async plan => plan.selection
+        ? {selected: new Set(["Other.md"])} : {conflicts: new Map([["Clash.md", "keep-local"]])})});
+    assert.equal(resolved.sent, 1); assert.equal(r.files.get("Clash.md"), oid("Mac")); assert.equal(await phone.text("Clash.md"), "phone");
+});
+
+test("the first phone sync presents the same empty selector and downloads without sending a local draft", async t => {
+    const [r, phone] = await setup(t);
+    const {reviewSelection} = await import("../src/selection.js");
+    r.set("Remote.md","remote"); await phone.file("Offline.md","first");
+    let calls = 0;
+    const result = await phone.sync(r, {manualPanel: true, review: reviewSelection(async plan => {
+        calls++; assert.deepEqual(plan.outgoing, []); return {selected: new Set()};
+    })});
+    assert.equal(calls,1); assert.equal(result.first,true); assert.equal(result.received,1); assert.equal(r.files.has("Offline.md"),false);
+});

@@ -1,7 +1,6 @@
 import {ItemView} from "obsidian";
 import {patchHunks} from "./native-git.js";
-import {fileRow, panelLabel, receiveLabel, t, uploadLabel} from "./review.js";
-import {hasPendingPush} from "./desktop-git.js";
+import {fileRow, receiveLabel, syncLabel, t} from "./review.js";
 
 export const changesViewType = "vault-branch-sync-changes";
 
@@ -14,16 +13,16 @@ function action(parent, title, callback) {
 export class ChangesView extends ItemView {
     constructor(leaf, plugin) { super(leaf); this.plugin = plugin; this.request = 0; this.openConfig = new Set(); }
     getViewType() { return changesViewType; }
-    getDisplayText() { return panelLabel(); }
+    getDisplayText() { return t("Git workspace", "Git 工作区"); }
     getIcon() { return "git-pull-request"; }
 
     async onOpen() {
         this.contentEl.addClass("vbs-changes");
         this.panel = this.contentEl.createEl("fieldset", {cls: "vbs-panel"});
-        this.panel.setAttribute("aria-label", panelLabel());
+        this.panel.setAttribute("aria-label", this.getDisplayText());
         const bar = this.panel.createDiv({cls: "vbs-actions"});
         action(bar, receiveLabel(), () => this.plugin.run(false));
-        this.upload = action(bar, uploadLabel(0), () => this.plugin.run(true));
+        this.upload = action(bar, syncLabel(), () => this.plugin.openChanges());
         this.upload.addClass("mod-cta");
         this.upload.disabled = true;
         const more = this.panel.createEl("details", {cls: "vbs-more"});
@@ -114,22 +113,10 @@ export class ChangesView extends ItemView {
             const status = await repo.status();
             if (request !== this.request) return;
             const count = status.staged.length;
-            let pending = false, merging = false;
-            if (!count && !status.conflicted.length) {
-                const [branch, merge] = await Promise.all([
-                    repo.raw(["symbolic-ref", "--quiet", "HEAD"], {allowedCode: 1}), repo.hasRef("MERGE_HEAD")
-                ]);
-                if (request !== this.request) return;
-                pending = hasPendingPush(plugin.app, branch.trim());
-                merging = merge;
-            }
             this.status = status;
             this.stageAll.disabled = !status.unstaged.length;
             this.unstageAll.disabled = !count;
-            const label = merging ? t("Upload merge commit", "上传合并提交") : pending ? t("Retry push", "重试推送") : uploadLabel(count);
-            this.upload.setText(label);
-            this.upload.setAttribute("aria-label", label);
-            this.upload.disabled = Boolean(status.conflicted.length || plugin.gitPrefs.disablePush || (!count && !pending && !merging));
+            this.upload.disabled = false;
             this.branch.setText(status.branch.replace("...", " → "));
             this.panel.appendChild(this.detail);
             this.list.empty(); this.detail.empty();

@@ -4,16 +4,16 @@ Sync notes and attachments between desktop and mobile through a private GitHub r
 
 ## Connect a vault
 
-For an existing desktop checkout, open the vault and select the ribbon icon to review the Git index. A new desktop installation detects a checkout at the vault root. The following steps set up a direct GitHub connection on a phone or in a vault without a checkout.
+For an existing desktop checkout, open the vault and select the sync icon to choose files. A new desktop installation detects a checkout at the vault root. The following steps set up a direct GitHub connection on a phone or in a vault without a checkout.
 
 1. Use Obsidian 1.11.4 or later. Install **Vault Branch Sync** and enable it under **Community plugins**. To install a GitHub release manually, place its `main.js`, `manifest.json` and `styles.css` together in `.obsidian/plugins/vault-branch-sync/`, then reload Obsidian. [Download a release](https://github.com/feichai0017/vault-branch-sync/releases/latest)
 2. Create a **private** GitHub repository for the vault, or choose an existing private repository. The default branch of an empty repository works too. To sync with a different branch, create it on GitHub first.
 3. In **Settings → Vault Branch Sync**, enter `owner/repository`. Leave **Branch** blank to use the repository's default branch. Create a fine-grained GitHub token, select only this repository and grant **Contents → Read and write**. Paste the token into the plugin and select **Save connection**. [GitHub token instructions](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens)
-4. Select **Receive updates** on each device. The first sync downloads the branch and preserves local drafts. For an empty repository, then select **Open sync panel** on the device with your notes and choose the files for the first upload. A switch to another repository, branch or file scope starts with another download. For that first upload to an empty repository, GitHub initializes the branch with one selected file and commits any remaining selection in a second commit.
+4. Select **Open sync panel → Sync** on each device. The first sync downloads the branch and preserves local drafts. For an empty repository, then select **Open sync panel** on the device with your notes and choose the files for the first upload. A switch to another repository, branch or file scope starts with another download. For that first upload to an empty repository, GitHub initializes the branch with one selected file and commits any remaining selection in a second commit.
 
 ## Daily use
 
-On a device connected directly to GitHub, click the sync icon or run **Vault Branch Sync: Sync with GitHub**. The preview lists incoming files and local additions, edits and deletions. Check individual files or click **Select all**, then choose **Upload selected**. The button shows the file count. For example, select a paper note, its figure and its index. Unchecked drafts stay on the device and appear in the next preview. **Cancel** closes the preview before any files change.
+Mac, iPhone and iPad open the same **Sync changes** window from the sync icon or the **Sync with GitHub** command. Check individual files or choose **Select all**, review the selected count, then click **Sync**. The plugin receives the latest branch changes before sending your selection. To receive only, use **Clear selection → Sync**. For example, select a paper note, its diagram and its index to leave an unfinished journal entry on this device. **Cancel** closes the file selector.
 
 When you select a note, **Changed figures linked from selected notes** lists eligible new or edited pictures. Choose **Include figure** for each file you want. Links and embeds are resolved from the note's location. A linked Excalidraw source or SVG can also suggest its changed counterpart.
 
@@ -21,11 +21,9 @@ In settings, enable **Receive when opening or returning to this vault** on each 
 
 ### Merge two edits to a note
 
-The last synced Git blob is the common ancestor. If a laptop fixes a formula and a phone adds a paragraph, receiving combines the two changes locally. Select the resulting note in the next upload preview to publish it. In a manual sync, **Merge and commit** also lets you publish the result in the same operation.
+If a laptop fixes a formula and a phone adds a paragraph elsewhere in the same note, selecting the note and clicking **Sync** merges and uploads both edits. Independent changes to an unchecked note can merge locally while its unpublished edits stay on the device.
 
-When changes overlap, choose **Merge on this device** or **Merge and commit**. Each overlapping section shows the last synced lines, this device's lines and the GitHub lines. Choose a side for each section. Use **Apply choices** for local resolutions, or **Upload selected** to publish the merged note. Non-overlapping edits are retained. Whole-file choices remain available for drawings, delete/edit conflicts and notes without a common version. Three-way text merging supports UTF-8 notes with consistent line endings, up to 512 KiB and 10,000 lines per version.
-
-Choose a resolution separately for each conflict. **Compare paragraphs** shows the differing Markdown text on this device and GitHub. **Commit local version** submits the local file (or its deletion). During a receive-only sync, **Keep local change for a later commit** leaves the edit available in the next upload preview. **Use GitHub version** applies the remote change to the original path. **Keep both** keeps a local copy in `Sync conflicts/` and applies the remote version at the original path. A remote deletion moves the original to the vault trash. **Decide later** carries this conflict into the next review while other files sync. Drawings and binary attachments support keeping both copies. Text previews cover up to 512 KiB per version.
+When edits overlap, **Resolve conflicts** shows the common version, the device's lines and the GitHub lines for supported Markdown files. Choose **Merge paragraphs** to resolve individual sections or choose a whole version. **Continue** resumes the same sync. **Cancel** pauses without pushing the unresolved batch. Direct GitHub connections also offer **Keep both**, which writes a copy under `Sync conflicts/`. Text comparison supports consistently encoded UTF-8 Markdown up to 512 KiB and 10,000 lines per version.
 
 ### Restore an earlier version
 
@@ -35,12 +33,9 @@ With a Markdown note open, run **View note history** from the command palette or
 
 Install Git on the computer and open the checkout root as the vault. **Settings → Vault Branch Sync → Use the local Git checkout** uses that repository's index, upstream and Git credentials. Existing desktop users who enabled Git integration in 1.4 keep their checkout and pending push. The previous commit message, date format, push permission and startup pull setting are imported on upgrade. You can disable the separate Git community plugin.
 
-1. Open **Sync changes** from the ribbon or select **Open sync panel** in settings. Check the files to stage, or use **Stage all** once. **Unstage all** clears the staged selection and preserves your working files. Expand **Obsidian settings** to review plugin and configuration files, including deletions.
-2. Click a filename to see its diff. Use **Stage hunk** in a tracked text file to select a single change. Check the staged count and choose **Upload selected** to commit the index and push. Later edits remain in the working tree. Previously unpushed commits on the branch travel with the push.
-3. After uploading from another device, click **Receive updates** before editing here. If this computer also has edits to that note, stage your version and choose **More Git actions → Commit locally** before receiving. Edit any conflicting files, choose **Mark resolved**, then upload. After a clean merge, choose **More Git actions → Push local commits**. If the network interrupts a push, click **Retry push** once reconnected.
-4. **Pull when opening this vault** attempts a fast-forward on startup when the worktree is clean. **Commit and sync the entire checkout** is a separate command that stages all changes, commits, pulls and pushes.
+Use the sync icon for daily work. For line-by-line diffs, hunk staging, or an explicit push of existing local commits, open **Git workspace** in the plugin settings or command palette. Previously staged files are preselected in the daily panel. If you staged only part of a note, the index version is the one selected for upload. Expand **Obsidian settings** to inspect configuration files and deletions.
 
-On iPhone and iPad, open the sync panel, check files or use **Select all**, then choose **Upload selected**. This selection lasts for the preview. The phone accesses the same GitHub branch directly and can keep its existing connection and merge baseline.
+Sync fetches the remote branch, checkpoints the selected index locally, integrates the received revision and then pushes. If the checkout already contains independently created unpublished commits, the daily sync publishes only the selected paths. A failed push keeps a local checkpoint. Select **Previously selected commit** in the next sync to retry. **Pull when opening this vault** can also fast-forward a clean checkout at startup.
 
 ## What travels
 

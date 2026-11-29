@@ -181,7 +181,7 @@ async function uploadBytes(adapter, change) {
 }
 
 export async function synchronize({adapter, api, target, state, scope = fileScope(), send = true,
-    fastReceive = false, save, review, progress = () => {}}) {
+    fastReceive = false, manualPanel = false, save, review, progress = () => {}}) {
     const previous = fromState(state, target, scope);
     const base = previous || new Map();
     const first = !previous;
@@ -205,7 +205,7 @@ export async function synchronize({adapter, api, target, state, scope = fileScop
         if (model) merges.set(change.path, model);
     }
     let decision = {selected: new Set(), conflicts: new Map()};
-    if (plan.conflicts.some(change => canSend || merges.get(change.path)?.overlaps !== 0) ||
+    if (manualPanel || plan.conflicts.some(change => canSend || merges.get(change.path)?.overlaps !== 0) ||
         (canSend && (plan.incoming.length || plan.outgoing.length))) {
         decision = await review({
             incoming: plan.incoming,
@@ -217,7 +217,7 @@ export async function synchronize({adapter, api, target, state, scope = fileScop
         });
         if (!decision) return {canceled: true};
     }
-    if ((plan.conflicts.length || canSend && (plan.incoming.length || plan.outgoing.length)) &&
+    if ((manualPanel || plan.conflicts.length || canSend && (plan.incoming.length || plan.outgoing.length)) &&
         await api.head() !== snapshot.head) throw new HeadMoved("The remote branch changed during review.");
 
     const outgoing = canSend ? plan.outgoing.filter(change => decision.selected.has(change.path)) : [];
@@ -244,7 +244,7 @@ export async function synchronize({adapter, api, target, state, scope = fileScop
         } else if (choice === "local" && canSend) {
             setRevision(intended, change.path, change.before);
             outgoing.push(change);
-        } else if (choice === "keep-local" && !canSend) {
+        } else if (choice === "keep-local" && (!canSend || !decision.selected.has(change.path))) {
             // The reviewed remote revision becomes the baseline. The local edit
             // stays eligible for selection on the next manual commit.
             pending++;
