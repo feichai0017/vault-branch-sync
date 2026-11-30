@@ -73,6 +73,44 @@ async function checkout(t) {
     return {...session, folder, upstream, git, remote, file, repo: await session.plugin.desktop()};
 }
 
+test("restoring an old workspace removes just the retired Git tab and every daily shortcut uses one panel", async () => {
+    const {plugin} = await device(null);
+    const old = "vault-branch-sync-changes", commands = new Map(), views = new Map(), ribbon = [];
+    const leaves = new Set([old, "calendar", "markdown", "outline"]);
+    const workspace = plugin.app.workspace;
+    let ready, uri;
+    Object.assign(workspace, {
+        containerEl: {ownerDocument: {defaultView: {clearTimeout() {}}}},
+        onLayoutReady: callback => {ready = callback;},
+        detachLeavesOfType: type => leaves.delete(type),
+        on() {}, getActiveFile: () => ({path: "Paper.md"})
+    });
+    Object.assign(plugin, {
+        registerView: (type, factory) => views.set(type, factory),
+        addCommand: cmd => commands.set(cmd.id, cmd), addStatusBarItem: () => null, addSettingTab() {},
+        registerEvent() {}, registerDomEvent() {}, addRibbonIcon: (_icon, _name, callback) => {ribbon.push(callback);},
+        registerObsidianProtocolHandler: (_id, callback) => {uri = callback;}
+    });
+    await plugin.onload();
+    ready();
+    assert.deepEqual([...leaves], ["calendar", "markdown", "outline"]);
+    assert.equal(commands.has("git-workspace"), false);
+    assert.equal(ribbon.length, 1);
+    const opened = [];
+    plugin.usesDesktopGit = () => true;
+    plugin.openChanges = path => opened.push(path);
+    ribbon[0](); uri(); commands.get("open-changes").callback(); commands.get("git-diff").checkCallback(false);
+    assert.deepEqual(opened, [undefined, undefined, undefined, "Paper.md"]);
+    // A named workspace can also restore a pre-upgrade layout later.
+    const retired = views.get(old)({});
+    let type = old, removed = 0, deferred;
+    Object.assign(retired, {app: {workspace: {onLayoutReady: fn => fn()}},
+        containerEl: {ownerDocument: {defaultView: {setTimeout: fn => {deferred = fn;}}}},
+        leaf: {getViewState: () => ({type}), detach: () => removed++}});
+    await retired.onOpen(); deferred(); assert.equal(removed, 1);
+    await retired.onOpen(); type = "markdown"; deferred(); assert.equal(removed, 1);
+});
+
 test("one plugin commits exactly the real index to the tracked branch and leaves later edits and other refs alone", async t => {
     const {plugin, git, remote, file, notices} = await checkout(t);
     await file("Paper.md", "selected\n");
@@ -382,6 +420,57 @@ test("the Mac panel receives first, merges a selected note and leaves an uncheck
     assert.equal(await remote("show", "reading/main:Paper.md"), "phone\n\nsecond\n\nMac\n");
     await assert.rejects(remote("show", "reading/main:Private.md"));
     assert.equal(await readFile(join(folder, "Private.md"), "utf8"), "off the remote");
+});
+
+test("inline hunk selection sends exactly the reviewed hunk without leaving the file panel", async t => {
+    const {plugin, file, git, remote, repo} = await checkout(t);
+    const original = Array.from({length: 28}, (_, i) => "line " + i).join("\n") + "\n";
+    await file("Paper.md", original);
+    await git("commit", "-am", "Set up paragraphs"); await git("push", "origin", "HEAD:refs/heads/reading/main");
+    await file("Paper.md", original.replace("line 1\n", "selected\n").replace("line 24\n", "private paragraph\n"));
+    await file("draft.md", "private file");
+    plugin.showReview = async plan => {
+        assert.equal(plan.focusPath, "Paper.md");
+        let row = plan.outgoing.find(item => item.path === "Paper.md");
+        const [section] = await plan.diff(row);
+        assert.equal(section.hunks.length, 2);
+        row = await plan.editHunk(row, section, 0);
+        const layers = await plan.diff(row);
+        assert.deepEqual(Array.from(layers, layer => layer.group), ["staged", "unstaged"]);
+        assert.match(layers[0].patch, /\+selected/);
+        assert.match(layers[1].patch, /\+private paragraph/);
+        return {selected: new Set([row.path])};
+    };
+    await plugin.openChanges("Paper.md");
+    assert.equal(await remote("show", "reading/main:Paper.md"), original.replace("line 1\n", "selected\n"));
+    assert.match(await repo.diff("Paper.md", "unstaged"), /\+private paragraph/);
+    await assert.rejects(remote("show", "reading/main:draft.md"));
+});
+
+test("inline hunk staging rejects an index modified in another program after opening the panel", async t => {
+    const {plugin, repo, file} = await checkout(t);
+    await file("Paper.md", "edited"); await file("draft.md", "independent");
+    const adapter = plugin.app.vault.adapter;
+    const plan = await repo.selection(adapter);
+    const row = plan.outgoing.find(item => item.path === "Paper.md");
+    const [section] = await repo.diffSections(row);
+    await repo.stage("draft.md");
+    await assert.rejects(repo.editSelectionHunk(plan, row, section, 0, adapter), /index changed/);
+    assert.deepEqual(Array.from((await repo.status()).staged, item => item.path), ["draft.md"]);
+});
+
+test("commit locally in the shared panel honors the checkboxes, and an explicit push sends that commit", async t => {
+    const {plugin, repo, file, remote, git} = await checkout(t);
+    await file("Paper.md", "checked"); await file("draft.md", "unchecked"); await repo.stage("draft.md");
+    plugin.showReview = async () => ({action: "commit", selected: new Set(["Paper.md"])});
+    await plugin.openChanges();
+    assert.equal(await git("show", "HEAD:Paper.md"), "checked");
+    await assert.rejects(git("show", "HEAD:draft.md"));
+    assert.equal(await remote("show", "reading/main:Paper.md"), "base\n");
+    plugin.showReview = async () => ({action: "push", selected: new Set()});
+    await plugin.openChanges();
+    assert.equal(await remote("show", "reading/main:Paper.md"), "checked");
+    await assert.rejects(remote("show", "reading/main:draft.md"));
 });
 
 test("receiving an overlapping unchecked draft pauses before any push, then restores it as unstaged", async t => {

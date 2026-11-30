@@ -31,3 +31,17 @@ test("preview reads the reviewed versions and excludes binary, drawings and over
         {...adapter, readBinary:async () => drawing}, api)).kind, "attachment");
     await assert.rejects(compareNote(change, {...adapter, readBinary:async () => bytes("new edit")}, api), /changed/);
 });
+
+test("mobile settings diffs identify individual changed lines and skip binary text masquerading as JSON", async () => {
+    const bytes = value => new TextEncoder().encode(value).buffer;
+    const a = bytes('{\n  "theme": "latte"\n}'), b = bytes('{\n  "theme": "frappe"\n}');
+    const change = {path: ".obsidian/appearance.json", here: await blobOid(a), there: await blobOid(b)};
+    const adapter = {stat: async () => ({size: a.byteLength}), readBinary: async () => a};
+    const api = {readBlob: async () => b};
+    assert.deepEqual(await compareNote(change, adapter, api), {kind: "lines", changes: [
+        {side: "local", number: 2, text: '  "theme": "latte"'},
+        {side: "remote", number: 2, text: '  "theme": "frappe"'}
+    ]});
+    const nul = bytes('a\0b');
+    assert.equal((await compareNote({...change, here: await blobOid(nul)}, {...adapter, readBinary: () => nul}, api)).kind, "attachment");
+});

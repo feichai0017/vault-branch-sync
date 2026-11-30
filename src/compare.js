@@ -13,8 +13,12 @@ export function isDrawingText(text) {
 }
 
 export function compareParagraphs(local, remote) {
-    const paragraphs = text => text ? text.replace(/\r\n?/g, "\n").split(/\n[ \t]*\n/) : [];
-    const leftText = paragraphs(local), rightText = paragraphs(remote);
+    return compareUnits(local, remote, false);
+}
+
+function compareUnits(local, remote, lines) {
+    const split = text => text ? text.replace(/\r\n?/g, "\n").split(lines ? "\n" : /\n[ \t]*\n/) : [];
+    const leftText = split(local), rightText = split(remote);
     let start = 0, leftEnd = leftText.length, rightEnd = rightText.length;
     while (start < leftEnd && start < rightEnd && leftText[start] === rightText[start]) start++;
     while (leftEnd > start && rightEnd > start && leftText[leftEnd - 1] === rightText[rightEnd - 1]) {
@@ -23,8 +27,9 @@ export function compareParagraphs(local, remote) {
     const left = leftText.slice(start, leftEnd), right = rightText.slice(start, rightEnd);
     const width = right.length + 1;
     if ((left.length + 1) * width > maxCells) {
-        return {kind: "excerpts", number: start + 1,
-            local: left.join("\n\n").slice(0, 3500), remote: right.join("\n\n").slice(0, 3500)};
+        const separator = lines ? "\n" : "\n\n";
+        return {kind: lines ? "line-excerpts" : "excerpts", number: start + 1,
+            local: left.join(separator).slice(0, 3500), remote: right.join(separator).slice(0, 3500)};
     }
     // The longest common subsequence aligns repeated and moved paragraphs.
     const lengths = new Uint32Array((left.length + 1) * width);
@@ -46,11 +51,14 @@ export function compareParagraphs(local, remote) {
             changes.push({side: "remote", number: start + j + 1, text: right[j++]});
         }
     }
-    return {kind: "paragraphs", changes};
+    return {kind: lines ? "lines" : "paragraphs", changes};
 }
 
 export async function compareNote(change, adapter, api, remoteSize) {
-    if (!isMarkdownNote(change.path)) return {kind: "attachment"};
+    const markdown = isMarkdownNote(change.path);
+    if (!markdown && !/\.(?:txt|csv|tsv|json|ya?ml|toml|css|js|ts|html?|xml|canvas|base|tex|bib)$/i.test(change.path)) {
+        return {kind: "attachment"};
+    }
     await adapter.flush?.(change.path);
     const stat = await adapter.stat(change.path);
     if (Boolean(stat) !== Boolean(change.here) || stat?.type === "folder") {
@@ -70,6 +78,6 @@ export async function compareNote(change, adapter, api, remoteSize) {
         right = remote ? decoder.decode(remote) : "";
     } catch { return {kind: "attachment"}; }
     // Some Excalidraw drawings use a plain .md extension.
-    if (isDrawingText(left) || isDrawingText(right)) return {kind: "attachment"};
-    return compareParagraphs(left, right);
+    if (left.includes("\0") || right.includes("\0") || isDrawingText(left) || isDrawingText(right)) return {kind: "attachment"};
+    return compareUnits(left, right, !markdown);
 }

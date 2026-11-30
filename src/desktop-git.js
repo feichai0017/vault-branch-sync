@@ -82,7 +82,7 @@ export async function syncStaged(app, git, message, {resolve = async () => false
     const restoring = pendingReceive(app, branch);
     if (restoring && (restoring.destination !== destination ||
         (restoring.head !== initial && restoring.tip !== initial && !await git.contains(restoring.tip, initial)))) {
-        throw new Error(t("The checkout changed during conflict recovery. Review your drafts in the Git workspace.", "恢复冲突期间工作区发生了变化，请在 Git 工作区核对草稿。"));
+        throw new Error(t("The checkout changed during conflict recovery. Check your local drafts and branch before retrying.", "恢复冲突期间工作区已变化，请核对本机草稿及当前分支后重试。"));
     }
     if (pending) {
         const targetMatches = pending.remote === remote && pending.ref === ref && pending.destination === destination;
@@ -92,7 +92,7 @@ export async function syncStaged(app, git, message, {resolve = async () => false
             (restoring.tip === initial || (parents.length === 3 && parents[1] === pending.sha && parents[2] === restoring.tip));
         if (!targetMatches || (pending.sha !== initial && !checkpoint && !integrated)) {
             app.saveLocalStorage(key, null);
-            throw new Error(t("The branch or upstream changed. Review the local commits in the Git workspace.", "分支或上游已改变，请在 Git 工作区核对本地提交。"));
+            throw new Error(t("The branch or upstream changed. Check the local commits before retrying.", "分支或上游已改变，请核对本地提交后重试。"));
         }
         if (checkpoint || integrated) {
             pending = {...pending, sha: initial}; delete pending.plannedTree;
@@ -108,7 +108,7 @@ export async function syncStaged(app, git, message, {resolve = async () => false
     if (await git.head() !== initial) throw new Error(t("The local branch changed during fetch.", "接收期间本地分支已变化，请重新同步。"));
     const merging = await git.hasRef("MERGE_HEAD");
     if (!merging && !restoring && (await git.status()).conflicted.length) {
-        throw new Error(t("Finish the existing Git operation in the Git workspace.", "请先在 Git 工作区完成已有的冲突处理。"));
+        throw new Error(t("Open the sync panel to review the files affected by the existing Git operation.", "请打开同步面板，核对已有 Git 操作造成冲突的文件。"));
     }
     if (apply && !merging && !restoring) await apply();
     const staged = merging || restoring ? [] : (await git.status()).staged;
@@ -149,7 +149,7 @@ export async function syncStaged(app, git, message, {resolve = async () => false
         const result = (await git.raw(["show", "-s", "--format=%T %P", sha])).trim();
         if (result !== tree + " " + initial) {
             app.saveLocalStorage(key, pending || null);
-            throw new Error(t("The local commit differs from the reviewed index. Check it in the Git workspace.", "本地提交与所选版本不同，请在 Git 工作区核对。"));
+            throw new Error(t("The local commit differs from the reviewed index. Check the commit before retrying.", "本地提交与所选版本不同，请核对该提交后重试。"));
         }
         await saveTip();
     }
@@ -158,7 +158,7 @@ export async function syncStaged(app, git, message, {resolve = async () => false
         await guard();
         if (!publish) return t("Received updates. No files uploaded.", "已接收更新，上传 0 项。");
         const sha = await git.head();
-        if (!pending || pending.sha !== sha) throw new Error(t("The local commit changed. Review it in the Git workspace.", "本地提交已改变，请在 Git 工作区核对。"));
+        if (!pending || pending.sha !== sha) throw new Error(t("The local commit changed. Check the commit before retrying.", "本地提交已改变，请核对该提交后重试。"));
         let upload = sha;
         if (!paths && approved.length) {
             const entries = (await git.raw(["diff", "--name-only", "--no-renames", "-z", tip, sha])).split("\0").filter(Boolean);

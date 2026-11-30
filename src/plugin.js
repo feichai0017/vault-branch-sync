@@ -3,7 +3,7 @@ import {pendingReceive, pendingSync, pushCurrent, syncStaged} from "./desktop-gi
 import {resolveGitConflicts} from "./native-conflicts.js";
 import {reviewSelection} from "./selection.js";
 import {VaultGit} from "./native-git.js";
-import {ChangesView, changesViewType} from "./changes-view.js";
+import {RetiredGitView, retiredViewType} from "./retired-view.js";
 import {relatedFigures} from "./attachments.js";
 import {compareNote, isMarkdownNote} from "./compare.js";
 import {NoteHistory} from "./history-modal.js";
@@ -68,29 +68,20 @@ class Settings extends PluginSettingTab {
         const el = this.containerEl, plugin = this.plugin, current = plugin.connection();
         el.empty();
         const native = plugin.usesDesktopGit();
-        new Setting(el).setName(t("Sync notes", "同步笔记"))
-            .setDesc(t("Select files and choose Sync to receive updates and send the selection.", "勾选文件后点「同步」，先接收更新，再上传所选文件。"))
-            .addButton(b => b.setButtonText(t("Open sync panel", "打开同步面板")).setCta().onClick(() => {
-                this.app.workspace.containerEl.ownerDocument.defaultView.focus();
-                void plugin.openChanges();
-            }));
         if (!Platform.isMobile) {
-            new Setting(el).setName(t("Use the local Git checkout", "使用本地 Git 工作区"))
+            new Setting(el).setName(t("Use system Git on this device", "在这台设备使用系统 Git"))
                 .setDesc(t("Review changes and stage files with the system Git installed on this computer.", "用这台电脑的系统 Git 查看差异、暂存和同步笔记。"))
                 .addToggle(toggle => toggle.setValue(native).onChange(async value => {
                     try {
                         if (plugin.busy) throw new Error(t("Wait for the current sync to finish.", "请等当前同步完成。"));
                         if (value) await plugin.desktop();
                         this.app.saveLocalStorage(desktopGitKey, value);
-                        plugin.native = value; plugin.scheduleReceive(); plugin.refreshViews();
+                        plugin.native = value; plugin.scheduleReceive();
                     } catch (error) { new Notice(error.message, 9000); }
                     this.display();
                 }));
         }
         if (native) {
-            new Setting(el).setName(t("Git workspace", "Git 工作区"))
-                .setDesc(t("Inspect diffs, stage individual hunks, and manage local commits.", "查看差异、逐段暂存或管理本地提交。"))
-                .addButton(b => b.setButtonText(t("Open Git workspace", "打开 Git 工作区")).onClick(() => plugin.openGitWorkspace()));
             new Setting(el).setName(t("Pull when opening this vault", "打开笔记库时拉取"))
                 .setDesc(t("Fast-forward a clean checkout on startup. If you have local changes or the branches have diverged, open the sync panel.", "启动时会快进干净的工作区。有本地改动或分支分叉时，可打开同步面板处理。"))
                 .addToggle(toggle => toggle.setValue(plugin.gitPrefs.pullOnOpen).onChange(value => plugin.setGitPref("pullOnOpen", value)));
@@ -159,12 +150,6 @@ export default class VaultBranchSync extends Plugin {
         this.addCommand({id: "open-changes", name: t("Open sync panel", "打开同步面板"), callback: () => this.openChanges()});
         if (!Platform.isMobile) {
             this.statusBar = this.addStatusBarItem();
-            this.registerView(changesViewType, leaf => new ChangesView(leaf, this));
-            this.addCommand({id: "git-workspace", name: t("Open Git workspace", "打开 Git 工作区"), checkCallback: checking => {
-                if (!this.usesDesktopGit()) return false;
-                if (!checking) void this.openGitWorkspace();
-                return true;
-            }});
             this.addCommand({id: "sync-all", name: t("Commit and sync the entire checkout", "提交并同步整个工作区"),
                 checkCallback: checking => {
                     if (!this.usesDesktopGit()) return false;
@@ -172,6 +157,7 @@ export default class VaultBranchSync extends Plugin {
                     return true;
                 }});
         }
+        this.registerView(retiredViewType, leaf => new RetiredGitView(leaf));
         this.ribbon = this.addRibbonIcon("refresh-cw", t("Sync vault with GitHub", "同步笔记到 GitHub"), () => this.openChanges());
         this.registerObsidianProtocolHandler("vault-branch-sync", () => this.openChanges());
         this.refreshStatus();
@@ -180,7 +166,7 @@ export default class VaultBranchSync extends Plugin {
         if (!Platform.isMobile) this.addCommand({id: "git-diff", name: t("View Git diff for current file", "查看当前文件的 Git 差异"),
             checkCallback: checking => {
                 if (!this.usesDesktopGit() || !this.app.workspace.getActiveFile()) return false;
-                if (!checking) void this.openGitWorkspace(this.app.workspace.getActiveFile().path);
+                if (!checking) void this.openChanges(this.app.workspace.getActiveFile().path);
                 return true;
             }});
         this.addCommand({id: "show-status", name: t("Show sync status", "查看同步状态"), callback: () => new Notice(this.statusText(), 8000)});
@@ -197,6 +183,7 @@ export default class VaultBranchSync extends Plugin {
         }));
         this.app.workspace.onLayoutReady(() => {
             if (!this.active) return;
+            this.app.workspace.detachLeavesOfType(retiredViewType);
             this.doc = this.app.workspace.containerEl.ownerDocument;
             this.win = this.doc.defaultView;
             this.ready = true;
@@ -250,8 +237,8 @@ export default class VaultBranchSync extends Plugin {
         return this.repo;
     }
 
-    openChanges() {
-        return this.usesDesktopGit() ? this.perform("panel") : this.run(true);
+    openChanges(path) {
+        return this.usesDesktopGit() ? this.perform("panel", path) : this.run(true);
     }
 
     figureChoices(files) {
@@ -278,34 +265,10 @@ export default class VaultBranchSync extends Plugin {
         });
     }
 
-    async openGitWorkspace(path) {
-        if (!this.usesDesktopGit()) return this.run(true);
-        const workspace = this.app.workspace;
-        let leaf = workspace.getLeavesOfType(changesViewType)[0];
-        if (!leaf) {
-            leaf = workspace.getRightLeaf(false) || workspace.getLeaf("tab");
-            await leaf.setViewState({type: changesViewType, active: true});
-        }
-        await workspace.revealLeaf(leaf);
-        if (path) {
-            try {
-                const status = await (await this.desktop()).status();
-                const group = ["conflicted", "unstaged", "staged"].find(key => status[key].some(entry => entry.path === path));
-                if (group) await leaf.view.select(path, group);
-                else new Notice(t("This file has no Git changes.", "这份文件没有 Git 改动。"));
-            } catch (error) {new Notice(error.message);}
-        } else await leaf.view.refresh();
-    }
-
-    refreshViews() {
-        for (const leaf of this.app.workspace.getLeavesOfType(changesViewType)) void leaf.view.refresh?.();
-    }
-
     async perform(action, ...args) {
         if (!this.usesDesktopGit() || !this.active) return;
         if (this.busy) { if (action !== "startup") new Notice(t("A Git operation is in progress.", "正在执行 Git 操作。")); return; }
         this.busy = true;
-        for (const leaf of this.app.workspace.getLeavesOfType(changesViewType)) leaf.view.setBusy?.(true);
         try {
             const git = await this.desktop();
             const view = this.app.workspace.getActiveViewOfType(TextFileView);
@@ -330,13 +293,49 @@ export default class VaultBranchSync extends Plugin {
                     if (action === "panel") {
                         const plan = await git.selection(disk);
                         if (pendingReceive(this.app, plan.branch)) {
-                            plan.resolving = true; plan.outgoing = []; plan.selected = [];
+                            plan.resolving = true; plan.outgoing = []; plan.selected = []; plan.externalConflicts = [];
+                        }
+                        if (plan.externalConflicts?.length) {
+                            plan.openConflict = async path => {
+                                const file = this.app.vault.getFileByPath(path);
+                                if (file) await this.app.workspace.getLeaf("tab").openFile(file);
+                            };
                         }
                         const pending = pendingSync(this.app, plan.branch);
-                        const choice = await this.showReview({...plan, selection: true, pending: pending?.sha,
-                            incoming: [], conflicts: [], diff: row => git.diff(row.path, row.group, row.code),
-                            hint: plan.resolving ? t("Sync to continue resolving the pending merge.", "点「同步」继续处理尚未完成的合并。") : undefined}, undefined, this.figureChoices(plan.outgoing));
+                        const focusPath = args[0];
+                        if (focusPath && !plan.resolving && !plan.outgoing.some(row => row.path === focusPath)) {
+                            new Notice(t("This file has no Git changes.", "这份文件没有 Git 改动。"));
+                        }
+                        Object.assign(plan, {selection: true, pending: pending?.sha, focusPath, incoming: [], conflicts: [],
+                            diff: row => git.diffSections(row),
+                            editHunk: (row, section, index) => git.editSelectionHunk(plan, row, section, index, disk),
+                            gitOptions: plan.resolving ? null : {push: !this.gitPrefs.disablePush},
+                            hint: plan.externalConflicts?.length ? t("This checkout has a conflict from another Git operation. Review the files below and finish that operation before syncing.", "其他 Git 操作留下了冲突。请核对下面的文件，完成原操作后再同步。") :
+                                plan.resolving ? t("Sync to continue resolving the pending merge.", "点「同步」继续处理尚未完成的合并。") : undefined});
+                        const choice = await this.showReview(plan, undefined, this.figureChoices(plan.outgoing));
                         if (!choice || !this.active) break;
+                        if (choice.action === "open-conflict") { await plan.openConflict(choice.path); break; }
+                        if (choice.action === "mark-resolved") {
+                            if (plan.externalConflicts?.some(entry => entry.path === choice.path) &&
+                                (await git.status()).conflicted.some(entry => entry.path === choice.path) &&
+                                await git.head() === plan.head && (await git.raw(["symbolic-ref", "--quiet", "HEAD"])).trim() === plan.branch) {
+                                await git.stage(choice.path);
+                                result = t("Marked resolved: ", "已标记解决 ") + choice.path;
+                            }
+                            break;
+                        }
+                        if (choice.action === "commit") {
+                            if (!choice.selected.size || pending || plan.resolving) break;
+                            await git.applySelection(plan, choice.selected, disk);
+                            result = t("Committed ", "已提交到本机 ") + (await git.commit(message)).slice(0, 7);
+                            break;
+                        }
+                        if (choice.action === "push") {
+                            if (this.gitPrefs.disablePush || plan.resolving) break;
+                            await git.verifySelection(plan);
+                            result = await pushCurrent(this.app, git);
+                            break;
+                        }
                         options.retry = choice.retry;
                         options.expected = choice.selected;
                         if (!plan.resolving) options.apply = () => git.applySelection(plan, choice.selected, disk);
@@ -383,13 +382,7 @@ export default class VaultBranchSync extends Plugin {
             if (this.active && action !== "startup") new Notice(error.message, 10000);
         } finally {
             this.busy = false;
-            if (this.active) {
-                this.refreshStatus();
-                for (const leaf of this.app.workspace.getLeavesOfType(changesViewType)) {
-                    leaf.view.setBusy?.(false);
-                    void leaf.view.refresh?.();
-                }
-            }
+            if (this.active) this.refreshStatus();
         }
     }
 
@@ -404,7 +397,7 @@ export default class VaultBranchSync extends Plugin {
     }
 
     statusText() {
-        if (this.usesDesktopGit()) return this.gitError || t("Local Git checkout · Select files, then choose Sync.", "本地 Git 工作区 · 勾选文件后点「同步」。");
+        if (this.usesDesktopGit()) return this.gitError || t("System Git · Select files in the sync panel.", "系统 Git · 打开同步面板，勾选文件后点「同步」。");
         const status = this.app.loadLocalStorage(statusKey);
         let text = t("No sync recorded on this device yet.", "本设备尚无同步记录。");
         if (status?.lastSuccess) text = t("Last successful sync", "上次成功同步") + " · " + new Date(status.lastSuccess).toLocaleString(getLanguage());

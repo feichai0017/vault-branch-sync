@@ -1,24 +1,30 @@
-.vbs-panel { min-width: 0; margin: 0; padding: 0; border: 0; }
-.vbs-actions, .vbs-file { display: flex; align-items: center; gap: var(--size-4-2); }
-.vbs-actions { flex-wrap: wrap; }
-.vbs-more { margin: var(--size-4-2) 0; }
+.vbs-file { display: flex; align-items: center; gap: var(--size-4-2); }
+.vbs-more { margin-top: var(--size-4-4); border-top: 1px solid var(--background-modifier-border); padding-top: var(--size-4-2); }
 .vbs-more > summary, .vbs-config > summary { cursor: pointer; font-size: var(--font-ui-small); color: var(--text-muted); }
 .vbs-more[open] > summary, .vbs-config[open] > summary { margin-bottom: var(--size-4-2); }
-.vbs-branch { margin: var(--size-4-2) 0; font-size: var(--font-ui-small); color: var(--text-muted); overflow-wrap: anywhere; }
-.vbs-bulk { padding: var(--size-4-2) 0; border-top: 1px solid var(--background-modifier-border); }
 .vbs-file { padding: var(--size-4-1) 0; border-radius: var(--radius-s); }
-.vbs-file.is-selected { background: var(--background-modifier-hover); }
 .vbs-file > input[type=checkbox] { flex: none; margin: 0; }
 .vbs-file .vbs-file-name {
     display: flex; flex: 1; flex-direction: column; align-items: flex-start; gap: 1px; min-width: 0; height: auto;
     padding: var(--size-2-1) var(--size-4-1); text-align: start; color: var(--text-normal); background: transparent; box-shadow: none;
 }
 .vbs-file-name > span, .vbs-file-name > small { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vbs-file button.vbs-file-name { position: relative; padding-inline-end: var(--size-4-5); cursor: pointer; min-height: 32px; }
+.vbs-file button.vbs-file-name:hover, .vbs-file button.vbs-file-name[aria-expanded=true] { background: var(--background-modifier-hover); }
+.vbs-file button[aria-expanded]::after {
+    content: ""; position: absolute; inset-inline-end: 8px; top: calc(50% - 4px); width: 6px; height: 6px;
+    border: solid var(--text-muted); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg);
+}
+.vbs-file button[aria-expanded=true]::after { transform: rotate(45deg); }
 .vbs-file small { color: var(--text-muted); font-size: var(--font-ui-smaller); }
 .vbs-file-status { flex: none; }
 .vbs-config { margin: var(--size-4-2) 0; }
-.vbs-detail h4 { overflow-wrap: anywhere; }
-.vbs-diff { overflow: auto; font-size: var(--font-ui-small); padding: var(--size-4-2); tab-size: 4; }
+.vbs-detail { margin: 0 0 var(--size-4-2); padding: var(--size-4-2); background: var(--background-secondary); border-radius: var(--radius-s); max-height: 42vh; overflow: auto; overflow-wrap: anywhere; }
+.vbs-detail[hidden] { display: none; }
+.vbs-detail p, .vbs-detail pre { margin: var(--size-4-1) 0 var(--size-4-2); }
+.vbs-detail strong { display: block; font-size: var(--font-ui-small); }
+.vbs-hunk { margin-top: var(--size-4-1); font-size: var(--font-ui-smaller); }
+.vbs-diff { overflow: auto; font-size: var(--font-ui-small); padding: var(--size-4-2); tab-size: 4; white-space: pre; }
 .vbs-add { color: var(--text-success); }
 .vbs-remove { color: var(--text-error); }
 .vbs-range { color: var(--text-accent); }
@@ -27,3 +33,5 @@
 .vbs-review > .setting-item .setting-item-control { flex-wrap: wrap; }
 .vbs-review > p:first-child { margin-top: 0; color: var(--text-muted); }
 .vbs-review .vbs-config { margin-block: var(--size-4-2); }
+.vbs-review .vbs-submit { position: sticky; top: 0; z-index: 1; background: var(--background-primary); }
+.is-mobile .vbs-file button.vbs-file-name { min-height: 44px; }

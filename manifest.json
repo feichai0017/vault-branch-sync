@@ -1,7 +1,7 @@
 {
   "id": "vault-branch-sync",
   "name": "Vault Branch Sync",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "minAppVersion": "1.11.4",
   "description": "Sync selected notes with a private GitHub branch, receive updates first, and resolve overlapping edits on desktop and mobile.",
   "author": "feichai0017",

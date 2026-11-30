@@ -124,6 +124,33 @@ export class VaultGit {
         await this.raw([...args, "-"], {input: hunk.patch});
     }
 
+    async diffSections(row) {
+        const layers = [[row.group, row.code]];
+        if (row.workingCode) layers.push(["unstaged", row.workingCode]);
+        return Promise.all(layers.map(async ([group, code]) => {
+            const patch = await this.diff(row.path, group, code);
+            return {group, patch, hunks: code === "?" ? [] : patchHunks(patch)};
+        }));
+    }
+
+    async editSelectionHunk(plan, row, section, index, adapter) {
+        await this.verifySelection(plan);
+        await this.applyHunk(row.path, section.group, section.patch, index);
+        const next = await this.selection(adapter);
+        const updated = next.outgoing.find(entry => entry.path === row.path);
+        if (next.resolving || next.branch !== plan.branch || next.head !== plan.head ||
+            (await this.raw(["diff-tree", "-r", "--name-only", "--no-renames", "-z", plan.index, next.index]))
+                .split("\0").some(path => path && path !== row.path)) {
+            throw new Error(t("The index changed. Reopen the sync panel to review.", "暂存区已变化，请重新打开同步面板核对。"));
+        }
+        // Only this row was reviewed again. Keep the original stamps of other files.
+        plan.index = next.index;
+        const position = plan.outgoing.indexOf(row);
+        if (updated) plan.outgoing[position] = updated;
+        else plan.outgoing.splice(position, 1);
+        return updated;
+    }
+
     async commit(message) {
         await this.raw(["commit", "-m", message]);
         return (await this.raw(["rev-parse", "--verify", "HEAD^{commit}"])).trim();
@@ -185,12 +212,16 @@ export class VaultGit {
         const status = await this.status();
         const branch = (await this.raw(["symbolic-ref", "--quiet", "HEAD"])).trim();
         const head = await this.head(), merging = await this.hasRef("MERGE_HEAD");
-        if (merging || status.conflicted.length) return {branch, head, resolving: true, outgoing: [], selected: []};
+        if (merging || status.conflicted.length) return {branch, head, resolving: true, outgoing: [], selected: [],
+            externalConflicts: merging ? [] : status.conflicted};
         const index = (await this.raw(["write-tree"])).trim();
         const rows = new Map();
         for (const [group, entries] of [["staged", status.staged], ["unstaged", status.unstaged]]) {
             for (const entry of entries) {
-                if (rows.has(entry.path)) continue; // Preserve the index version of a partially staged note.
+                if (rows.has(entry.path)) {
+                    rows.get(entry.path).workingCode = entry.code;
+                    continue;
+                }
                 const {path, code} = entry;
                 rows.set(path, {path, group, code, before: code !== "?" && code !== "A", here: code !== "D"});
             }
@@ -202,16 +233,23 @@ export class VaultGit {
         return {head, branch, index, outgoing, selected: status.staged.map(row => row.path)};
     }
 
-    async applySelection(plan, selected, adapter) {
-        const stale = () => new Error(t("The selected files or Git index changed. Reopen the sync panel to review.", "所选文件或暂存区发生了变化，请重新打开同步面板核对。"));
+    async verifySelection(plan) {
         const branch = (await this.raw(["symbolic-ref", "--quiet", "HEAD"])).trim();
-        if (branch !== plan.branch || await this.head() !== plan.head || (await this.raw(["write-tree"])).trim() !== plan.index) throw stale();
+        if (branch !== plan.branch || await this.head() !== plan.head || (await this.raw(["write-tree"])).trim() !== plan.index) {
+            throw new Error(t("The selected files or Git index changed. Reopen the sync panel to review.", "所选文件或暂存区发生了变化，请重新打开同步面板核对。"));
+        }
+    }
+
+    async applySelection(plan, selected, adapter) {
+        await this.verifySelection(plan);
         const add = [], remove = [];
         const current = new Map((await this.status()).unstaged.map(row => [row.path, row.code]));
         for (const row of plan.outgoing) {
             if (row.group === "staged" && !selected.has(row.path)) remove.push(row.path);
             if (row.group !== "unstaged" || !selected.has(row.path)) continue;
-            if (current.get(row.path) !== row.code || (adapter.stat && row.stamp !== await stamp(adapter, row.path))) throw stale();
+            if (current.get(row.path) !== row.code || (adapter.stat && row.stamp !== await stamp(adapter, row.path))) {
+                throw new Error(t("The selected files changed. Reopen the sync panel to review.", "所选文件已变化，请重新打开同步面板核对。"));
+            }
             add.push(row.path);
         }
         await this.setPathsStaged(false, remove);

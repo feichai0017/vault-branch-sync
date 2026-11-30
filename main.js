@@ -576,9 +576,9 @@ function isDrawingText(text) {
   const header = text.slice(0, 2e3).replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").split("\n---")[0];
   return header.startsWith("---\n") && /^excalidraw-plugin:/m.test(header);
 }
-function compareParagraphs(local, remote) {
-  const paragraphs = (text) => text ? text.replace(/\r\n?/g, "\n").split(/\n[ \t]*\n/) : [];
-  const leftText = paragraphs(local), rightText = paragraphs(remote);
+function compareUnits(local, remote, lines) {
+  const split = (text) => text ? text.replace(/\r\n?/g, "\n").split(lines ? "\n" : /\n[ \t]*\n/) : [];
+  const leftText = split(local), rightText = split(remote);
   let start = 0, leftEnd = leftText.length, rightEnd = rightText.length;
   while (start < leftEnd && start < rightEnd && leftText[start] === rightText[start]) start++;
   while (leftEnd > start && rightEnd > start && leftText[leftEnd - 1] === rightText[rightEnd - 1]) {
@@ -588,11 +588,12 @@ function compareParagraphs(local, remote) {
   const left = leftText.slice(start, leftEnd), right = rightText.slice(start, rightEnd);
   const width = right.length + 1;
   if ((left.length + 1) * width > maxCells) {
+    const separator = lines ? "\n" : "\n\n";
     return {
-      kind: "excerpts",
+      kind: lines ? "line-excerpts" : "excerpts",
       number: start + 1,
-      local: left.join("\n\n").slice(0, 3500),
-      remote: right.join("\n\n").slice(0, 3500)
+      local: left.join(separator).slice(0, 3500),
+      remote: right.join(separator).slice(0, 3500)
     };
   }
   const lengths = new Uint32Array((left.length + 1) * width);
@@ -614,10 +615,13 @@ function compareParagraphs(local, remote) {
       changes.push({ side: "remote", number: start + j + 1, text: right[j++] });
     }
   }
-  return { kind: "paragraphs", changes };
+  return { kind: lines ? "lines" : "paragraphs", changes };
 }
 async function compareNote(change, adapter, api, remoteSize) {
-  if (!isMarkdownNote(change.path)) return { kind: "attachment" };
+  const markdown = isMarkdownNote(change.path);
+  if (!markdown && !/\.(?:txt|csv|tsv|json|ya?ml|toml|css|js|ts|html?|xml|canvas|base|tex|bib)$/i.test(change.path)) {
+    return { kind: "attachment" };
+  }
   await adapter.flush?.(change.path);
   const stat = await adapter.stat(change.path);
   if (Boolean(stat) !== Boolean(change.here) || stat?.type === "folder") {
@@ -638,14 +642,13 @@ async function compareNote(change, adapter, api, remoteSize) {
   } catch {
     return { kind: "attachment" };
   }
-  if (isDrawingText(left) || isDrawingText(right)) return { kind: "attachment" };
-  return compareParagraphs(left, right);
+  if (left.includes("\0") || right.includes("\0") || isDrawingText(left) || isDrawingText(right)) return { kind: "attachment" };
+  return compareUnits(left, right, !markdown);
 }
 
 // src/review.js
 var t = (en, zh) => (0, import_obsidian.getLanguage)().startsWith("zh") ? zh : en;
 var syncLabel = () => t("Sync", "\u540C\u6B65");
-var receiveLabel = () => t("Receive updates", "\u63A5\u6536\u66F4\u65B0");
 var panelLabel = () => t("Sync changes", "\u540C\u6B65\u66F4\u6539");
 function fileRow(parent2, path, status, options) {
   const row = parent2.createDiv({ cls: "vbs-file" });
@@ -665,8 +668,8 @@ function fileRow(parent2, path, status, options) {
   const slash = path.lastIndexOf("/");
   name.createSpan({ text: path.slice(slash + 1) });
   if (slash >= 0) name.createEl("small", { text: path.slice(0, slash) });
-  row.createEl("small", { text: status, cls: "vbs-file-status" });
-  return { row, checkbox };
+  const badge = row.createEl("small", { text: status, cls: "vbs-file-status" });
+  return { row, checkbox, name, badge };
 }
 function editLabel(before, after) {
   if (!after) return t("Deleted", "\u5220\u9664");
@@ -679,14 +682,14 @@ function showText(el, text) {
     paragraph.appendText(line);
   }
 }
-function renderComparison(el, comparison) {
+function renderComparison(el, comparison, conflict = false) {
   const side = (name) => name === "local" ? t("This device", "\u672C\u673A") : "GitHub";
   if (comparison.kind === "large" || comparison.kind === "attachment") {
-    el.createEl("p", { text: comparison.kind === "large" ? t("Paragraph previews support notes up to 512 KiB per version.", "\u6BB5\u843D\u5BF9\u6BD4\u652F\u6301\u6BCF\u4E2A\u7248\u672C\u4E0D\u8D85\u8FC7 512 KiB \u7684\u7B14\u8BB0\u3002") : t("This is a drawing or binary attachment. Keep both to inspect the two files.", "\u8FD9\u662F\u7ED8\u56FE\u6216\u4E8C\u8FDB\u5236\u9644\u4EF6\uFF0C\u53EF\u4FDD\u7559\u4E24\u4EFD\u540E\u5206\u522B\u67E5\u770B\u3002") });
+    el.createEl("p", { text: comparison.kind === "large" ? t("The text preview supports up to 512 KiB per version.", "\u6587\u5B57\u9884\u89C8\u652F\u6301\u6BCF\u4E2A\u7248\u672C\u6700\u591A 512 KiB\u3002") : conflict ? t("This file has no text preview. Compare the two files separately.", "\u6B64\u6587\u4EF6\u65E0\u6CD5\u9884\u89C8\u6587\u5B57\u5DEE\u5F02\uFF0C\u53EF\u5206\u522B\u6253\u5F00\u4E24\u4E2A\u7248\u672C\u67E5\u770B\u3002") : t("No text preview for this file. Select it to sync the whole file.", "\u6B64\u6587\u4EF6\u65E0\u6CD5\u9884\u89C8\u6587\u5B57\u5DEE\u5F02\uFF0C\u52FE\u9009\u5373\u53EF\u540C\u6B65\u6574\u4E2A\u6587\u4EF6\u7684\u6539\u52A8\u3002") });
     return;
   }
-  if (comparison.kind === "excerpts") {
-    el.createEl("p", { text: t("Showing excerpts from the first differing paragraph", "\u4EE5\u4E0B\u8282\u9009\u4ECE\u4E24\u4EFD\u7B14\u8BB0\u7684\u9996\u4E2A\u5DEE\u5F02\u6BB5\u843D\u5F00\u59CB") + " \xB7 " + comparison.number });
+  if (comparison.kind === "excerpts" || comparison.kind === "line-excerpts") {
+    el.createEl("p", { text: (comparison.kind === "excerpts" ? t("First differing paragraph", "\u9996\u4E2A\u5DEE\u5F02\u6BB5\u843D") : t("First differing line", "\u9996\u4E2A\u5DEE\u5F02\u884C")) + " \xB7 " + comparison.number });
     for (const name of ["local", "remote"]) {
       el.createEl("strong", { text: side(name) });
       showText(el, comparison[name]);
@@ -694,14 +697,48 @@ function renderComparison(el, comparison) {
     return;
   }
   if (!comparison.changes.length) {
-    el.createEl("p", { text: t("Paragraph text matches after normalizing line endings.", "\u7EDF\u4E00\u6362\u884C\u683C\u5F0F\u540E\uFF0C\u4E24\u8FB9\u7684\u6BB5\u843D\u6587\u5B57\u4E00\u81F4\u3002") });
+    el.createEl("p", { text: t("Text matches after normalizing line endings.", "\u7EDF\u4E00\u6362\u884C\u683C\u5F0F\u540E\uFF0C\u4E24\u8FB9\u6587\u5B57\u4E00\u81F4\u3002") });
     return;
   }
   for (const item of comparison.changes.slice(0, 80)) {
-    el.createEl("strong", { text: side(item.side) + t(" \xB7 paragraph ", " \xB7 \u7B2C ") + item.number + t("", " \u6BB5") });
+    el.createEl("strong", { text: side(item.side) + (comparison.kind === "lines" ? t(" \xB7 line ", " \xB7 \u7B2C ") : t(" \xB7 paragraph ", " \xB7 \u7B2C ")) + item.number + (comparison.kind === "lines" ? t("", " \u884C") : t("", " \u6BB5")) });
     showText(el, item.text.length > 3500 ? item.text.slice(0, 3500) + "\u2026" : item.text);
   }
-  if (comparison.changes.length > 80) el.createEl("p", { text: t("Showing the first 80 differing paragraphs.", "\u4EE5\u4E0A\u4E3A\u524D 80 \u4E2A\u5DEE\u5F02\u6BB5\u843D\u3002") });
+  if (comparison.changes.length > 80) el.createEl("p", { text: t("Showing the first 80 differences.", "\u5DF2\u663E\u793A\u524D 80 \u5904\u5DEE\u5F02\u3002") });
+}
+function renderGitDiff(body, sections, edit) {
+  let remaining = 1600, trimmed = false;
+  for (const section of sections) {
+    const staged = section.group === "staged";
+    if (staged || sections.length > 1) body.createEl("strong", { text: staged ? t("Staged for sync", "\u5DF2\u6682\u5B58\uFF0C\u52FE\u9009\u540E\u540C\u6B65") : t("Additional unstaged edits", "\u5C1A\u672A\u6682\u5B58\u7684\u5176\u4ED6\u6539\u52A8") });
+    const binary = /^Binary files .* differ$/m.test(section.patch);
+    if (binary || !section.patch) {
+      body.createEl("p", { text: binary ? t("Binary file changed. Select the file to sync it.", "\u4E8C\u8FDB\u5236\u6587\u4EF6\u6709\u6539\u52A8\uFF0C\u53EF\u52FE\u9009\u540C\u6B65\u3002") : t("No text changes.", "\u6CA1\u6709\u6587\u672C\u5DEE\u5F02\u3002") });
+      continue;
+    }
+    const parts = section.hunks.length ? section.hunks : [{ body: section.patch }];
+    for (const [index, { body: patch }] of parts.entries()) {
+      if (remaining <= 0) {
+        trimmed = true;
+        break;
+      }
+      const lines = patch.trimEnd().split("\n");
+      const visible = lines.slice(0, remaining);
+      const full = lines.length === visible.length && visible.every((line) => line.length <= 2400);
+      if (section.hunks.length && full) {
+        const button = body.createEl("button", { cls: "vbs-hunk", text: staged ? t("Unstage hunk", "\u53D6\u6D88\u6682\u5B58\u8FD9\u6BB5") : t("Stage hunk", "\u6682\u5B58\u8FD9\u6BB5"), attr: { type: "button" } });
+        button.addEventListener("click", () => edit(section, index));
+      }
+      const pre = body.createEl("pre", { cls: "vbs-diff" });
+      for (const line of visible) {
+        const cls = line.startsWith("@@") ? "vbs-range" : line.startsWith("+") ? "vbs-add" : line.startsWith("-") ? "vbs-remove" : "";
+        pre.createSpan({ cls, text: (line.length > 2400 ? line.slice(0, 2400) + "\u2026" : line) + "\n" });
+      }
+      remaining -= visible.length;
+      if (!full) trimmed = true;
+    }
+  }
+  if (trimmed) body.createEl("small", { text: t("Preview shortened. The file selection still applies to the full version.", "\u5DEE\u5F02\u9884\u89C8\u5DF2\u622A\u77ED\uFF0C\u6587\u4EF6\u52FE\u9009\u4ECD\u9002\u7528\u4E8E\u5B8C\u6574\u7248\u672C\u3002") });
 }
 var SyncReview = class extends import_obsidian.Modal {
   constructor(app, plan, compare, finish, figures = () => []) {
@@ -714,20 +751,21 @@ var SyncReview = class extends import_obsidian.Modal {
     this.conflicts = /* @__PURE__ */ new Map();
     this.result = null;
     this.retry = Boolean(plan.pending);
+    this.previewId = 0;
   }
   onOpen() {
     const selection = this.plan.selection === true;
     this.setTitle(selection ? panelLabel() : t("Resolve conflicts", "\u5904\u7406\u51B2\u7A81"));
     const el = this.contentEl;
     el.addClass("vbs-review");
-    if (selection) el.createEl("p", { text: this.plan.hint || t("Receive the latest changes, then send only the files you select. Select nothing to receive only.", "\u5148\u63A5\u6536\u6700\u65B0\u6539\u52A8\uFF0C\u518D\u4E0A\u4F20\u52FE\u9009\u7684\u6587\u4EF6\u3002\u4E0D\u52FE\u6587\u4EF6\u65F6\u53EA\u63A5\u6536\u3002") });
+    if (selection) el.createEl("p", { text: this.plan.hint || t("Click a filename to see its changes. Sync receives updates first, then sends the checked files. Clear the selection to receive only.", "\u70B9\u6587\u4EF6\u540D\u770B\u5DEE\u5F02\uFF0C\u52FE\u9009\u8981\u4E0A\u4F20\u7684\u6587\u4EF6\u3002\u70B9\u300C\u540C\u6B65\u300D\u5148\u63A5\u6536\u66F4\u65B0\uFF0C\u518D\u4E0A\u4F20\u6240\u9009\u6587\u4EF6\u3002\u6E05\u7A7A\u9009\u62E9\u53EF\u53EA\u63A5\u6536\u3002") });
     this.actions = new import_obsidian.Setting(el).addButton((b) => b.setButtonText(t("Cancel", "\u53D6\u6D88")).onClick(() => this.close())).addButton((b) => {
       this.applyButton = b.setButtonText(selection ? syncLabel() : t("Continue", "\u7EE7\u7EED")).setCta().onClick(() => {
-        this.result = { selected: this.selected, conflicts: this.conflicts, retry: this.retry };
-        this.close();
+        this.submit();
       });
     });
     this.actions.descEl.setAttribute("aria-live", "polite");
+    this.actions.settingEl.addClass("vbs-submit");
     if (!selection && this.plan.incoming.length) {
       const section = el.createEl("details");
       section.createEl("summary", { text: t("Receive from GitHub", "\u4ECE GitHub \u63A5\u6536") + " (" + this.plan.incoming.length + ")" });
@@ -749,6 +787,21 @@ var SyncReview = class extends import_obsidian.Modal {
       this.pendingBox = checkbox;
     }
     if (selection || this.plan.outgoing.length) this.showOutgoing(el);
+    if (this.plan.externalConflicts?.length) {
+      for (const { path } of this.plan.externalConflicts) {
+        new import_obsidian.Setting(el).setName(path).addButton((b) => b.setButtonText(t("Open file", "\u6253\u5F00\u6587\u4EF6")).onClick(() => this.submit("open-conflict", path))).addButton((b) => b.setButtonText(t("Mark resolved", "\u6807\u8BB0\u5DF2\u89E3\u51B3")).onClick(() => this.submit("mark-resolved", path)));
+      }
+    }
+    if (selection && this.plan.gitOptions) {
+      const more = el.createEl("details", { cls: "vbs-more" });
+      more.createEl("summary", { text: t("More Git actions", "\u66F4\u591A Git \u64CD\u4F5C") });
+      new import_obsidian.Setting(more).setName(t("Save checked changes on this device", "\u5C06\u52FE\u9009\u7684\u6539\u52A8\u4FDD\u5B58\u5230\u672C\u673A")).addButton((b) => {
+        this.commitButton = b.setButtonText(t("Commit locally", "\u4EC5\u63D0\u4EA4\u5230\u672C\u673A")).onClick(() => this.submit("commit"));
+      });
+      new import_obsidian.Setting(more).setName(t("Publish all existing local commits on this branch", "\u5C06\u6B64\u5206\u652F\u4E0A\u5DF2\u6709\u7684\u672C\u5730\u63D0\u4EA4\u5168\u90E8\u63A8\u9001")).addButton((b) => {
+        this.pushButton = b.setButtonText(t("Push existing commits", "\u63A8\u9001\u5DF2\u6709\u63D0\u4EA4")).onClick(() => this.submit("push"));
+      });
+    }
     if (this.plan.conflicts.length) {
       el.createEl("h3", { text: t("Conflicts", "\u51B2\u7A81\u6587\u4EF6") });
       if (!this.plan.native) el.createEl("p", { text: t(
@@ -759,11 +812,18 @@ var SyncReview = class extends import_obsidian.Modal {
     }
     this.updateCount();
   }
+  submit(action, path) {
+    if (this.editing || this.closed) return;
+    this.result = { selected: this.selected, conflicts: this.conflicts, retry: this.retry, action, path };
+    this.close();
+  }
   updateCount() {
     if (!this.actions) return;
     if (this.plan.selection) {
       this.actions.setDesc(t("Selected", "\u5DF2\u9009") + " " + this.selected.size + " / " + this.plan.outgoing.length + (this.retry ? t(" \xB7 includes pending commit", " \xB7 \u542B\u4E0A\u6B21\u63D0\u4EA4") : ""));
-      this.applyButton.setDisabled(Boolean(this.plan.pending && !this.retry && this.selected.size));
+      this.applyButton.setDisabled(Boolean(this.editing || this.plan.externalConflicts?.length || this.plan.pending && !this.retry && this.selected.size));
+      this.commitButton?.setDisabled(Boolean(this.editing || !this.selected.size || this.plan.pending));
+      this.pushButton?.setDisabled(Boolean(this.editing || !this.plan.gitOptions?.push));
       return;
     }
     const unresolved = [...this.conflicts.values()].some((choice) => this.plan.requireResolution && choice === "later" || choice?.kind === "merge" && choice.sides.some((side) => !side));
@@ -779,7 +839,7 @@ var SyncReview = class extends import_obsidian.Modal {
       const related = /* @__PURE__ */ new Set();
       for (const path of this.selected) {
         if (!cache.has(path)) cache.set(path, this.figures(path));
-        for (const figure of cache.get(path)) if (!this.selected.has(figure)) related.add(figure);
+        for (const figure of cache.get(path)) if (toggles.has(figure) && !this.selected.has(figure)) related.add(figure);
       }
       if (!related.size) return;
       suggestions.createEl("h4", { text: t("Changed figures linked from selected notes", "\u5DF2\u9009\u7B14\u8BB0\u5F15\u7528\u7684\u6539\u52A8\u914D\u56FE") });
@@ -817,25 +877,105 @@ var SyncReview = class extends import_obsidian.Modal {
     }
     for (const change of [...this.plan.outgoing].sort((a, b) => a.path.localeCompare(b.path))) {
       const group = (change.path.startsWith(prefix) ? config : el).createDiv();
-      let comparison;
-      const { checkbox } = fileRow(group, change.path, editLabel(change.before, change.here), {
+      let expand;
+      const select = (value) => {
+        if (value) this.selected.add(change.path);
+        else this.selected.delete(change.path);
+        controls.checkbox.checked = value;
+        refreshFigures();
+        this.updateCount();
+      };
+      const controls = fileRow(group, change.path, this.changeLabel(change), {
         checked: this.selected.has(change.path),
         checkLabel: t("Select file", "\u9009\u62E9\u6587\u4EF6"),
-        open: isMarkdownNote(change.path) ? () => {
-          comparison.open = !comparison.open;
-        } : null,
-        onCheck: (value) => {
-          if (value) this.selected.add(change.path);
-          else this.selected.delete(change.path);
-          refreshFigures();
-          this.updateCount();
-        }
+        open: () => expand(),
+        onCheck: select
       });
-      toggles.set(change.path, checkbox);
-      comparison = this.showComparison(group, change);
+      toggles.set(change.path, controls.checkbox);
+      expand = this.filePreview(group, change, controls, select);
+      if (this.plan.focusPath === change.path) {
+        if (change.path.startsWith(prefix)) config.open = true;
+        void expand();
+        controls.name.focus?.();
+      }
     }
     if (config) el.appendChild(config);
     refreshFigures();
+  }
+  changeLabel(change) {
+    return change.workingCode ? t("Partly staged", "\u90E8\u5206\u5DF2\u6682\u5B58") : editLabel(change.before, change.here);
+  }
+  filePreview(group, change, { name, badge }, select) {
+    const body = group.createDiv({ cls: "vbs-detail" });
+    body.hidden = true;
+    body.id = "vbs-diff-" + ++this.previewId;
+    name.setAttribute("aria-controls", body.id);
+    name.setAttribute("aria-expanded", "false");
+    let loaded = false, generation = 0;
+    const collapse = () => {
+      body.hidden = true;
+      name.setAttribute("aria-expanded", "false");
+      generation++;
+    };
+    const load = async () => {
+      const version = ++generation;
+      const current = () => !this.closed && version === generation;
+      body.setText(t("Loading changes\u2026", "\u6B63\u5728\u8BFB\u53D6\u5DEE\u5F02\u2026"));
+      try {
+        if (this.plan.diff) {
+          const sections = await this.plan.diff(change);
+          if (!current()) return;
+          body.empty();
+          renderGitDiff(body, sections, async (section, index) => {
+            if (this.editing || this.closed) return;
+            this.editing = true;
+            this.updateCount();
+            try {
+              const updated = await this.plan.editHunk(change, section, index);
+              if (this.closed) return;
+              if (!updated) {
+                select(false);
+                this.contentEl.empty();
+                this.onOpen();
+                return;
+              }
+              change = updated;
+              badge.setText(this.changeLabel(change));
+              select(change.group === "staged");
+              loaded = false;
+              if (!body.hidden) await load();
+            } catch (error) {
+              if (!this.closed) {
+                loaded = false;
+                body.setText(error.message);
+              }
+            } finally {
+              this.editing = false;
+              if (!this.closed) this.updateCount();
+            }
+          });
+        } else {
+          const result = await this.compare(change);
+          if (!current()) return;
+          body.empty();
+          renderComparison(body, result);
+        }
+        loaded = true;
+      } catch (error) {
+        if (current()) body.setText(error.message);
+      }
+    };
+    return async () => {
+      if (!body.hidden) {
+        collapse();
+        return;
+      }
+      this.collapseFile?.();
+      this.collapseFile = collapse;
+      body.hidden = false;
+      name.setAttribute("aria-expanded", "true");
+      if (!loaded) await load();
+    };
   }
   showConflict(el, change) {
     const group = el.createDiv();
@@ -891,20 +1031,6 @@ var SyncReview = class extends import_obsidian.Modal {
     this.showComparison(group, change);
   }
   showComparison(group, change) {
-    if (this.plan.diff) {
-      const details2 = group.createEl("details");
-      details2.createEl("summary", { text: t("View changes", "\u67E5\u770B\u5DEE\u5F02") });
-      const body2 = details2.createEl("pre", { cls: "vbs-diff" });
-      details2.addEventListener("toggle", async () => {
-        if (!details2.open || body2.textContent) return;
-        try {
-          body2.setText(await this.plan.diff(change) || t("No text changes.", "\u6CA1\u6709\u6587\u672C\u5DEE\u5F02\u3002"));
-        } catch (error) {
-          body2.setText(error.message);
-        }
-      });
-      return details2;
-    }
     if (!isMarkdownNote(change.path)) return;
     const details = group.createEl("details");
     details.createEl("summary", { text: t("Compare paragraphs", "\u6BD4\u8F83\u6BB5\u843D") });
@@ -917,7 +1043,7 @@ var SyncReview = class extends import_obsidian.Modal {
       try {
         const comparison = await this.compare(change);
         body.empty();
-        renderComparison(body, comparison);
+        renderComparison(body, comparison, true);
       } catch (error) {
         loaded = false;
         body.setText(error.message);
@@ -926,6 +1052,7 @@ var SyncReview = class extends import_obsidian.Modal {
     return details;
   }
   onClose() {
+    this.closed = true;
     this.contentEl.empty();
     this.finish(this.result);
   }
@@ -1001,7 +1128,7 @@ async function syncStaged(app, git, message, { resolve = async () => false, appl
   const initial = await git.head();
   const restoring = pendingReceive(app, branch);
   if (restoring && (restoring.destination !== destination || restoring.head !== initial && restoring.tip !== initial && !await git.contains(restoring.tip, initial))) {
-    throw new Error(t("The checkout changed during conflict recovery. Review your drafts in the Git workspace.", "\u6062\u590D\u51B2\u7A81\u671F\u95F4\u5DE5\u4F5C\u533A\u53D1\u751F\u4E86\u53D8\u5316\uFF0C\u8BF7\u5728 Git \u5DE5\u4F5C\u533A\u6838\u5BF9\u8349\u7A3F\u3002"));
+    throw new Error(t("The checkout changed during conflict recovery. Check your local drafts and branch before retrying.", "\u6062\u590D\u51B2\u7A81\u671F\u95F4\u5DE5\u4F5C\u533A\u5DF2\u53D8\u5316\uFF0C\u8BF7\u6838\u5BF9\u672C\u673A\u8349\u7A3F\u53CA\u5F53\u524D\u5206\u652F\u540E\u91CD\u8BD5\u3002"));
   }
   if (pending) {
     const targetMatches = pending.remote === remote && pending.ref === ref && pending.destination === destination;
@@ -1010,7 +1137,7 @@ async function syncStaged(app, git, message, { resolve = async () => false, appl
     const integrated = restoring && restoring.head === pending.sha && (restoring.tip === initial || parents.length === 3 && parents[1] === pending.sha && parents[2] === restoring.tip);
     if (!targetMatches || pending.sha !== initial && !checkpoint && !integrated) {
       app.saveLocalStorage(key, null);
-      throw new Error(t("The branch or upstream changed. Review the local commits in the Git workspace.", "\u5206\u652F\u6216\u4E0A\u6E38\u5DF2\u6539\u53D8\uFF0C\u8BF7\u5728 Git \u5DE5\u4F5C\u533A\u6838\u5BF9\u672C\u5730\u63D0\u4EA4\u3002"));
+      throw new Error(t("The branch or upstream changed. Check the local commits before retrying.", "\u5206\u652F\u6216\u4E0A\u6E38\u5DF2\u6539\u53D8\uFF0C\u8BF7\u6838\u5BF9\u672C\u5730\u63D0\u4EA4\u540E\u91CD\u8BD5\u3002"));
     }
     if (checkpoint || integrated) {
       pending = { ...pending, sha: initial };
@@ -1026,7 +1153,7 @@ async function syncStaged(app, git, message, { resolve = async () => false, appl
   if (await git.head() !== initial) throw new Error(t("The local branch changed during fetch.", "\u63A5\u6536\u671F\u95F4\u672C\u5730\u5206\u652F\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u540C\u6B65\u3002"));
   const merging = await git.hasRef("MERGE_HEAD");
   if (!merging && !restoring && (await git.status()).conflicted.length) {
-    throw new Error(t("Finish the existing Git operation in the Git workspace.", "\u8BF7\u5148\u5728 Git \u5DE5\u4F5C\u533A\u5B8C\u6210\u5DF2\u6709\u7684\u51B2\u7A81\u5904\u7406\u3002"));
+    throw new Error(t("Open the sync panel to review the files affected by the existing Git operation.", "\u8BF7\u6253\u5F00\u540C\u6B65\u9762\u677F\uFF0C\u6838\u5BF9\u5DF2\u6709 Git \u64CD\u4F5C\u9020\u6210\u51B2\u7A81\u7684\u6587\u4EF6\u3002"));
   }
   if (apply && !merging && !restoring) await apply();
   const staged = merging || restoring ? [] : (await git.status()).staged;
@@ -1066,7 +1193,7 @@ async function syncStaged(app, git, message, { resolve = async () => false, appl
     const result = (await git.raw(["show", "-s", "--format=%T %P", sha])).trim();
     if (result !== tree + " " + initial) {
       app.saveLocalStorage(key, pending || null);
-      throw new Error(t("The local commit differs from the reviewed index. Check it in the Git workspace.", "\u672C\u5730\u63D0\u4EA4\u4E0E\u6240\u9009\u7248\u672C\u4E0D\u540C\uFF0C\u8BF7\u5728 Git \u5DE5\u4F5C\u533A\u6838\u5BF9\u3002"));
+      throw new Error(t("The local commit differs from the reviewed index. Check the commit before retrying.", "\u672C\u5730\u63D0\u4EA4\u4E0E\u6240\u9009\u7248\u672C\u4E0D\u540C\uFF0C\u8BF7\u6838\u5BF9\u8BE5\u63D0\u4EA4\u540E\u91CD\u8BD5\u3002"));
     }
     await saveTip();
   }
@@ -1075,7 +1202,7 @@ async function syncStaged(app, git, message, { resolve = async () => false, appl
     await guard();
     if (!publish) return t("Received updates. No files uploaded.", "\u5DF2\u63A5\u6536\u66F4\u65B0\uFF0C\u4E0A\u4F20 0 \u9879\u3002");
     const sha = await git.head();
-    if (!pending || pending.sha !== sha) throw new Error(t("The local commit changed. Review it in the Git workspace.", "\u672C\u5730\u63D0\u4EA4\u5DF2\u6539\u53D8\uFF0C\u8BF7\u5728 Git \u5DE5\u4F5C\u533A\u6838\u5BF9\u3002"));
+    if (!pending || pending.sha !== sha) throw new Error(t("The local commit changed. Check the commit before retrying.", "\u672C\u5730\u63D0\u4EA4\u5DF2\u6539\u53D8\uFF0C\u8BF7\u6838\u5BF9\u8BE5\u63D0\u4EA4\u540E\u91CD\u8BD5\u3002"));
     let upload = sha;
     if (!paths && approved.length) {
       const entries = (await git.raw(["diff", "--name-only", "--no-renames", "-z", tip, sha])).split("\0").filter(Boolean);
@@ -1620,6 +1747,28 @@ var VaultGit = class {
     if (group === "staged") args.push("--reverse");
     await this.raw([...args, "-"], { input: hunk.patch });
   }
+  async diffSections(row) {
+    const layers = [[row.group, row.code]];
+    if (row.workingCode) layers.push(["unstaged", row.workingCode]);
+    return Promise.all(layers.map(async ([group, code]) => {
+      const patch = await this.diff(row.path, group, code);
+      return { group, patch, hunks: code === "?" ? [] : patchHunks(patch) };
+    }));
+  }
+  async editSelectionHunk(plan, row, section, index, adapter) {
+    await this.verifySelection(plan);
+    await this.applyHunk(row.path, section.group, section.patch, index);
+    const next = await this.selection(adapter);
+    const updated = next.outgoing.find((entry) => entry.path === row.path);
+    if (next.resolving || next.branch !== plan.branch || next.head !== plan.head || (await this.raw(["diff-tree", "-r", "--name-only", "--no-renames", "-z", plan.index, next.index])).split("\0").some((path) => path && path !== row.path)) {
+      throw new Error(t("The index changed. Reopen the sync panel to review.", "\u6682\u5B58\u533A\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u540C\u6B65\u9762\u677F\u6838\u5BF9\u3002"));
+    }
+    plan.index = next.index;
+    const position = plan.outgoing.indexOf(row);
+    if (updated) plan.outgoing[position] = updated;
+    else plan.outgoing.splice(position, 1);
+    return updated;
+  }
   async commit(message) {
     await this.raw(["commit", "-m", message]);
     return (await this.raw(["rev-parse", "--verify", "HEAD^{commit}"])).trim();
@@ -1681,12 +1830,22 @@ var VaultGit = class {
     const status = await this.status();
     const branch = (await this.raw(["symbolic-ref", "--quiet", "HEAD"])).trim();
     const head = await this.head(), merging = await this.hasRef("MERGE_HEAD");
-    if (merging || status.conflicted.length) return { branch, head, resolving: true, outgoing: [], selected: [] };
+    if (merging || status.conflicted.length) return {
+      branch,
+      head,
+      resolving: true,
+      outgoing: [],
+      selected: [],
+      externalConflicts: merging ? [] : status.conflicted
+    };
     const index = (await this.raw(["write-tree"])).trim();
     const rows = /* @__PURE__ */ new Map();
     for (const [group, entries] of [["staged", status.staged], ["unstaged", status.unstaged]]) {
       for (const entry of entries) {
-        if (rows.has(entry.path)) continue;
+        if (rows.has(entry.path)) {
+          rows.get(entry.path).workingCode = entry.code;
+          continue;
+        }
         const { path, code } = entry;
         rows.set(path, { path, group, code, before: code !== "?" && code !== "A", here: code !== "D" });
       }
@@ -1697,16 +1856,22 @@ var VaultGit = class {
     }
     return { head, branch, index, outgoing, selected: status.staged.map((row) => row.path) };
   }
-  async applySelection(plan, selected, adapter) {
-    const stale = () => new Error(t("The selected files or Git index changed. Reopen the sync panel to review.", "\u6240\u9009\u6587\u4EF6\u6216\u6682\u5B58\u533A\u53D1\u751F\u4E86\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u540C\u6B65\u9762\u677F\u6838\u5BF9\u3002"));
+  async verifySelection(plan) {
     const branch = (await this.raw(["symbolic-ref", "--quiet", "HEAD"])).trim();
-    if (branch !== plan.branch || await this.head() !== plan.head || (await this.raw(["write-tree"])).trim() !== plan.index) throw stale();
+    if (branch !== plan.branch || await this.head() !== plan.head || (await this.raw(["write-tree"])).trim() !== plan.index) {
+      throw new Error(t("The selected files or Git index changed. Reopen the sync panel to review.", "\u6240\u9009\u6587\u4EF6\u6216\u6682\u5B58\u533A\u53D1\u751F\u4E86\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u540C\u6B65\u9762\u677F\u6838\u5BF9\u3002"));
+    }
+  }
+  async applySelection(plan, selected, adapter) {
+    await this.verifySelection(plan);
     const add = [], remove = [];
     const current = new Map((await this.status()).unstaged.map((row) => [row.path, row.code]));
     for (const row of plan.outgoing) {
       if (row.group === "staged" && !selected.has(row.path)) remove.push(row.path);
       if (row.group !== "unstaged" || !selected.has(row.path)) continue;
-      if (current.get(row.path) !== row.code || adapter.stat && row.stamp !== await stamp(adapter, row.path)) throw stale();
+      if (current.get(row.path) !== row.code || adapter.stat && row.stamp !== await stamp(adapter, row.path)) {
+        throw new Error(t("The selected files changed. Reopen the sync panel to review.", "\u6240\u9009\u6587\u4EF6\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u540C\u6B65\u9762\u677F\u6838\u5BF9\u3002"));
+      }
       add.push(row.path);
     }
     await this.setPathsStaged(false, remove);
@@ -1739,188 +1904,23 @@ var VaultGit = class {
   }
 };
 
-// src/changes-view.js
+// src/retired-view.js
 var import_obsidian2 = require("obsidian");
-var changesViewType = "vault-branch-sync-changes";
-function action(parent2, title, callback) {
-  const button = parent2.createEl("button", { text: title, attr: { type: "button", "aria-label": title } });
-  button.addEventListener("click", callback);
-  return button;
-}
-var ChangesView = class extends import_obsidian2.ItemView {
-  constructor(leaf, plugin) {
-    super(leaf);
-    this.plugin = plugin;
-    this.request = 0;
-    this.openConfig = /* @__PURE__ */ new Set();
-  }
+var retiredViewType = "vault-branch-sync-changes";
+var RetiredGitView = class extends import_obsidian2.ItemView {
   getViewType() {
-    return changesViewType;
+    return retiredViewType;
   }
   getDisplayText() {
-    return t("Git workspace", "Git \u5DE5\u4F5C\u533A");
-  }
-  getIcon() {
-    return "git-pull-request";
+    return panelLabel();
   }
   async onOpen() {
-    this.contentEl.addClass("vbs-changes");
-    this.panel = this.contentEl.createEl("fieldset", { cls: "vbs-panel" });
-    this.panel.setAttribute("aria-label", this.getDisplayText());
-    const bar = this.panel.createDiv({ cls: "vbs-actions" });
-    action(bar, receiveLabel(), () => this.plugin.run(false));
-    this.upload = action(bar, syncLabel(), () => this.plugin.openChanges());
-    this.upload.addClass("mod-cta");
-    this.upload.disabled = true;
-    const more = this.panel.createEl("details", { cls: "vbs-more" });
-    more.createEl("summary", { text: t("More Git actions", "\u66F4\u591A Git \u64CD\u4F5C") });
-    const extras = more.createDiv({ cls: "vbs-actions" });
-    action(extras, t("Commit locally", "\u4EC5\u63D0\u4EA4\u5230\u672C\u673A"), () => this.plugin.perform("commit"));
-    action(extras, t("Push local commits", "\u63A8\u9001\u5DF2\u6709\u63D0\u4EA4"), () => this.plugin.perform("push"));
-    action(extras, t("Refresh", "\u5237\u65B0"), () => this.refresh());
-    this.branch = this.panel.createDiv({ cls: "vbs-branch" });
-    const bulk = this.panel.createDiv({ cls: "vbs-actions vbs-bulk" });
-    this.stageAll = action(bulk, t("Stage all", "\u5168\u90E8\u6682\u5B58"), () => this.plugin.perform("stage-all", this.status.unstaged));
-    this.unstageAll = action(bulk, t("Unstage all", "\u53D6\u6D88\u5168\u90E8\u6682\u5B58"), () => this.plugin.perform("unstage-all", this.status.staged));
-    this.stageAll.title = t("Select all listed changes, including settings and deletions, for the next upload.", "\u9009\u4E2D\u5217\u8868\u91CC\u7684\u6240\u6709\u6539\u52A8\uFF0C\u5305\u62EC\u914D\u7F6E\u548C\u5220\u9664\u9879\u3002\u4E0A\u4F20\u524D\u53EF\u4EE5\u53D6\u6D88\u6682\u5B58\u3002");
-    this.stageAll.disabled = this.unstageAll.disabled = true;
-    this.list = this.panel.createDiv();
-    this.detail = this.panel.createDiv({ cls: "vbs-detail" });
-    const win = this.contentEl.ownerDocument.defaultView;
-    const schedule = () => {
-      win.clearTimeout(this.timer);
-      this.timer = win.setTimeout(() => this.refresh(), 220);
-    };
-    for (const event of ["modify", "create", "delete", "rename"]) this.registerEvent(this.app.vault.on(event, schedule));
-    this.registerDomEvent(win, "focus", schedule);
-    this.register(() => win.clearTimeout(this.timer));
-    await this.refresh();
-  }
-  async onClose() {
-    this.request++;
-    this.list = null;
-  }
-  select(path, group) {
-    this.selection = { path, group };
-    if (path.startsWith(this.app.vault.configDir + "/")) this.openConfig.add(group);
-    return this.refresh();
-  }
-  setBusy(value) {
-    if (this.panel) this.panel.disabled = value;
-  }
-  renderGroup(group, title, entries) {
-    if (!entries.length) return;
-    this.list.createEl("h4", { text: title + " \xB7 " + entries.length });
-    const prefix = this.app.vault.configDir + "/";
-    const config = entries.filter((entry) => entry.path.startsWith(prefix));
-    for (const entry of entries) if (!entry.path.startsWith(prefix)) this.renderEntry(this.list, group, entry);
-    if (!config.length) return;
-    const details = this.list.createEl("details", { cls: "vbs-config" });
-    const deletes = config.filter((entry) => entry.code === "D").length;
-    const count = t("Obsidian settings", "Obsidian \u914D\u7F6E") + " \xB7 " + config.length;
-    details.createEl("summary", { text: count + (deletes ? t(" \xB7 deletions ", " \xB7 \u5220\u9664 ") + deletes : "") });
-    details.open = this.openConfig.has(group);
-    details.addEventListener("toggle", () => {
-      if (!details.isConnected) return;
-      if (details.open) this.openConfig.add(group);
-      else this.openConfig.delete(group);
+    const { leaf } = this;
+    this.app.workspace.onLayoutReady(() => {
+      this.containerEl.ownerDocument.defaultView.setTimeout(() => {
+        if (leaf.getViewState().type === retiredViewType) leaf.detach();
+      }, 0);
     });
-    for (const entry of config) this.renderEntry(details, group, entry);
-  }
-  renderEntry(parent2, group, entry) {
-    const { path, code } = entry;
-    const staged = group === "staged", conflict = group === "conflicted";
-    const names = { "?": t("New", "\u65B0\u589E"), A: t("New", "\u65B0\u589E"), M: t("Modified", "\u4FEE\u6539"), D: t("Deleted", "\u5220\u9664"), T: t("Type changed", "\u7C7B\u578B\u53D8\u66F4") };
-    const label = staged ? t("Unstage file", "\u53D6\u6D88\u6682\u5B58") : t("Stage file", "\u6682\u5B58\u6587\u4EF6");
-    const { row } = fileRow(parent2, path, conflict ? t("Conflict", "\u51B2\u7A81") : names[code] || code, {
-      checked: staged,
-      checkLabel: label,
-      open: () => {
-        if (this.selection?.path === path && this.selection.group === group) {
-          this.selection = null;
-          return this.refresh();
-        }
-        return this.select(path, group);
-      },
-      onCheck: conflict ? null : () => this.plugin.perform(staged ? "unstage" : "stage", path)
-    });
-    if (conflict) action(row, t("Mark resolved", "\u6807\u8BB0\u5DF2\u89E3\u51B3"), () => this.plugin.perform("stage", path));
-    if (this.selection?.path === path && this.selection.group === group) {
-      row.addClass("is-selected");
-      row.after(this.detail);
-    }
-  }
-  async refresh() {
-    if (!this.list) return;
-    const request = ++this.request;
-    const plugin = this.plugin;
-    if (!plugin.usesDesktopGit()) {
-      this.stageAll.disabled = this.unstageAll.disabled = this.upload.disabled = true;
-      this.branch.setText(t("Enable the desktop checkout in settings to review the Git index.", "\u8BF7\u5728\u8BBE\u7F6E\u4E2D\u542F\u7528\u672C\u5730 Git \u5DE5\u4F5C\u533A\u3002"));
-      this.list.empty();
-      this.detail.empty();
-      return;
-    }
-    try {
-      const repo = await plugin.desktop();
-      const status = await repo.status();
-      if (request !== this.request) return;
-      const count = status.staged.length;
-      this.status = status;
-      this.stageAll.disabled = !status.unstaged.length;
-      this.unstageAll.disabled = !count;
-      this.upload.disabled = false;
-      this.branch.setText(status.branch.replace("...", " \u2192 "));
-      this.panel.appendChild(this.detail);
-      this.list.empty();
-      this.detail.empty();
-      this.renderGroup("conflicted", t("Conflicts", "\u51B2\u7A81"), status.conflicted);
-      this.renderGroup("unstaged", t("Not staged", "\u672A\u6682\u5B58"), status.unstaged);
-      this.renderGroup("staged", t("Staged", "\u5DF2\u6682\u5B58"), status.staged);
-      const selected = this.selection && status[this.selection.group].find((entry) => entry.path === this.selection.path);
-      if (!status.staged.length && !status.unstaged.length && !status.conflicted.length) {
-        this.list.createEl("p", { text: t("Working tree clean.", "\u5DE5\u4F5C\u533A\u5E72\u51C0\u3002") });
-      }
-      if (!selected) return;
-      const { group } = this.selection;
-      const patch = await repo.diff(selected.path, group, selected.code);
-      if (request !== this.request) return;
-      this.detail.createEl("h4", { text: selected.path });
-      if (group === "conflicted") {
-        const file = this.app.vault.getFileByPath(selected.path);
-        if (file) action(this.detail, t("Open to resolve conflict", "\u6253\u5F00\u6587\u4EF6\u5904\u7406\u51B2\u7A81"), () => this.app.workspace.getLeaf("tab").openFile(file));
-      }
-      const hunks = group === "conflicted" || selected.code === "?" ? [] : patchHunks(patch);
-      let remainingLines = 1600;
-      const display = (text) => {
-        const lines = text.trimEnd().split("\n");
-        const pre = this.detail.createEl("pre", { cls: "vbs-diff" });
-        for (const line of lines.slice(0, remainingLines)) {
-          const cls = line.startsWith("@@") ? "vbs-range" : line.startsWith("+") ? "vbs-add" : line.startsWith("-") ? "vbs-remove" : "";
-          pre.createSpan({ cls, text: line + "\n" });
-        }
-        remainingLines -= lines.length;
-      };
-      if (!hunks.length) display(patch || t("No text diff available.", "\u6CA1\u6709\u53EF\u663E\u793A\u7684\u6587\u672C\u5DEE\u5F02\u3002"));
-      for (const [index, hunk] of hunks.entries()) {
-        if (remainingLines <= 0) {
-          remainingLines = -1;
-          break;
-        }
-        if (hunk.body.trimEnd().split("\n").length <= remainingLines) action(
-          this.detail,
-          group === "staged" ? t("Unstage hunk", "\u53D6\u6D88\u6682\u5B58\u8FD9\u6BB5") : t("Stage hunk", "\u6682\u5B58\u8FD9\u6BB5"),
-          () => plugin.perform("hunk", selected.path, group, patch, index)
-        );
-        display(hunk.body);
-      }
-      if (remainingLines < 0) this.detail.createEl("p", { text: t("Showing the first 1,600 lines. You can stage the entire file from the list.", "\u5DF2\u663E\u793A\u524D 1,600 \u884C\uFF0C\u53EF\u5728\u5217\u8868\u4E2D\u6682\u5B58\u6574\u4E2A\u6587\u4EF6\u3002") });
-    } catch (error) {
-      if (request === this.request) {
-        this.detail.empty();
-        this.detail.createEl("p", { text: error.message });
-      }
-    }
   }
 };
 
@@ -2685,19 +2685,14 @@ var Settings = class extends import_obsidian4.PluginSettingTab {
     const el = this.containerEl, plugin = this.plugin, current = plugin.connection();
     el.empty();
     const native = plugin.usesDesktopGit();
-    new import_obsidian4.Setting(el).setName(t("Sync notes", "\u540C\u6B65\u7B14\u8BB0")).setDesc(t("Select files and choose Sync to receive updates and send the selection.", "\u52FE\u9009\u6587\u4EF6\u540E\u70B9\u300C\u540C\u6B65\u300D\uFF0C\u5148\u63A5\u6536\u66F4\u65B0\uFF0C\u518D\u4E0A\u4F20\u6240\u9009\u6587\u4EF6\u3002")).addButton((b) => b.setButtonText(t("Open sync panel", "\u6253\u5F00\u540C\u6B65\u9762\u677F")).setCta().onClick(() => {
-      this.app.workspace.containerEl.ownerDocument.defaultView.focus();
-      void plugin.openChanges();
-    }));
     if (!import_obsidian4.Platform.isMobile) {
-      new import_obsidian4.Setting(el).setName(t("Use the local Git checkout", "\u4F7F\u7528\u672C\u5730 Git \u5DE5\u4F5C\u533A")).setDesc(t("Review changes and stage files with the system Git installed on this computer.", "\u7528\u8FD9\u53F0\u7535\u8111\u7684\u7CFB\u7EDF Git \u67E5\u770B\u5DEE\u5F02\u3001\u6682\u5B58\u548C\u540C\u6B65\u7B14\u8BB0\u3002")).addToggle((toggle) => toggle.setValue(native).onChange(async (value) => {
+      new import_obsidian4.Setting(el).setName(t("Use system Git on this device", "\u5728\u8FD9\u53F0\u8BBE\u5907\u4F7F\u7528\u7CFB\u7EDF Git")).setDesc(t("Review changes and stage files with the system Git installed on this computer.", "\u7528\u8FD9\u53F0\u7535\u8111\u7684\u7CFB\u7EDF Git \u67E5\u770B\u5DEE\u5F02\u3001\u6682\u5B58\u548C\u540C\u6B65\u7B14\u8BB0\u3002")).addToggle((toggle) => toggle.setValue(native).onChange(async (value) => {
         try {
           if (plugin.busy) throw new Error(t("Wait for the current sync to finish.", "\u8BF7\u7B49\u5F53\u524D\u540C\u6B65\u5B8C\u6210\u3002"));
           if (value) await plugin.desktop();
           this.app.saveLocalStorage(desktopGitKey, value);
           plugin.native = value;
           plugin.scheduleReceive();
-          plugin.refreshViews();
         } catch (error) {
           new import_obsidian4.Notice(error.message, 9e3);
         }
@@ -2705,7 +2700,6 @@ var Settings = class extends import_obsidian4.PluginSettingTab {
       }));
     }
     if (native) {
-      new import_obsidian4.Setting(el).setName(t("Git workspace", "Git \u5DE5\u4F5C\u533A")).setDesc(t("Inspect diffs, stage individual hunks, and manage local commits.", "\u67E5\u770B\u5DEE\u5F02\u3001\u9010\u6BB5\u6682\u5B58\u6216\u7BA1\u7406\u672C\u5730\u63D0\u4EA4\u3002")).addButton((b) => b.setButtonText(t("Open Git workspace", "\u6253\u5F00 Git \u5DE5\u4F5C\u533A")).onClick(() => plugin.openGitWorkspace()));
       new import_obsidian4.Setting(el).setName(t("Pull when opening this vault", "\u6253\u5F00\u7B14\u8BB0\u5E93\u65F6\u62C9\u53D6")).setDesc(t("Fast-forward a clean checkout on startup. If you have local changes or the branches have diverged, open the sync panel.", "\u542F\u52A8\u65F6\u4F1A\u5FEB\u8FDB\u5E72\u51C0\u7684\u5DE5\u4F5C\u533A\u3002\u6709\u672C\u5730\u6539\u52A8\u6216\u5206\u652F\u5206\u53C9\u65F6\uFF0C\u53EF\u6253\u5F00\u540C\u6B65\u9762\u677F\u5904\u7406\u3002")).addToggle((toggle) => toggle.setValue(plugin.gitPrefs.pullOnOpen).onChange((value) => plugin.setGitPref("pullOnOpen", value)));
       new import_obsidian4.Setting(el).setName(t("Commit message", "\u63D0\u4EA4\u8BF4\u660E")).setDesc(t("Use {{date}} for the current date and time.", "\u7528 {{date}} \u63D2\u5165\u5F53\u524D\u65E5\u671F\u548C\u65F6\u95F4\u3002")).addText((input) => input.setValue(plugin.gitPrefs.message).onChange((value) => plugin.setGitPref("message", value)));
       new import_obsidian4.Setting(el).setName(t("Allow pushing this checkout", "\u5141\u8BB8\u63A8\u9001\u672C\u5730\u63D0\u4EA4")).addToggle((toggle) => toggle.setValue(!plugin.gitPrefs.disablePush).onChange((value) => plugin.setGitPref("disablePush", !value)));
@@ -2779,12 +2773,6 @@ var VaultBranchSync = class extends import_obsidian4.Plugin {
     this.addCommand({ id: "open-changes", name: t("Open sync panel", "\u6253\u5F00\u540C\u6B65\u9762\u677F"), callback: () => this.openChanges() });
     if (!import_obsidian4.Platform.isMobile) {
       this.statusBar = this.addStatusBarItem();
-      this.registerView(changesViewType, (leaf) => new ChangesView(leaf, this));
-      this.addCommand({ id: "git-workspace", name: t("Open Git workspace", "\u6253\u5F00 Git \u5DE5\u4F5C\u533A"), checkCallback: (checking) => {
-        if (!this.usesDesktopGit()) return false;
-        if (!checking) void this.openGitWorkspace();
-        return true;
-      } });
       this.addCommand({
         id: "sync-all",
         name: t("Commit and sync the entire checkout", "\u63D0\u4EA4\u5E76\u540C\u6B65\u6574\u4E2A\u5DE5\u4F5C\u533A"),
@@ -2795,6 +2783,7 @@ var VaultBranchSync = class extends import_obsidian4.Plugin {
         }
       });
     }
+    this.registerView(retiredViewType, (leaf) => new RetiredGitView(leaf));
     this.ribbon = this.addRibbonIcon("refresh-cw", t("Sync vault with GitHub", "\u540C\u6B65\u7B14\u8BB0\u5230 GitHub"), () => this.openChanges());
     this.registerObsidianProtocolHandler("vault-branch-sync", () => this.openChanges());
     this.refreshStatus();
@@ -2805,7 +2794,7 @@ var VaultBranchSync = class extends import_obsidian4.Plugin {
       name: t("View Git diff for current file", "\u67E5\u770B\u5F53\u524D\u6587\u4EF6\u7684 Git \u5DEE\u5F02"),
       checkCallback: (checking) => {
         if (!this.usesDesktopGit() || !this.app.workspace.getActiveFile()) return false;
-        if (!checking) void this.openGitWorkspace(this.app.workspace.getActiveFile().path);
+        if (!checking) void this.openChanges(this.app.workspace.getActiveFile().path);
         return true;
       }
     });
@@ -2822,6 +2811,7 @@ var VaultBranchSync = class extends import_obsidian4.Plugin {
     }));
     this.app.workspace.onLayoutReady(() => {
       if (!this.active) return;
+      this.app.workspace.detachLeavesOfType(retiredViewType);
       this.doc = this.app.workspace.containerEl.ownerDocument;
       this.win = this.doc.defaultView;
       this.ready = true;
@@ -2877,8 +2867,8 @@ var VaultBranchSync = class extends import_obsidian4.Plugin {
     await this.repo.verifyRoot();
     return this.repo;
   }
-  openChanges() {
-    return this.usesDesktopGit() ? this.perform("panel") : this.run(true);
+  openChanges(path) {
+    return this.usesDesktopGit() ? this.perform("panel", path) : this.run(true);
   }
   figureChoices(files) {
     const eligible = new Set(files.filter((change) => change.here).map((change) => change.path));
@@ -2905,48 +2895,24 @@ var VaultBranchSync = class extends import_obsidian4.Plugin {
       this.reviewModal.open();
     });
   }
-  async openGitWorkspace(path) {
-    if (!this.usesDesktopGit()) return this.run(true);
-    const workspace = this.app.workspace;
-    let leaf = workspace.getLeavesOfType(changesViewType)[0];
-    if (!leaf) {
-      leaf = workspace.getRightLeaf(false) || workspace.getLeaf("tab");
-      await leaf.setViewState({ type: changesViewType, active: true });
-    }
-    await workspace.revealLeaf(leaf);
-    if (path) {
-      try {
-        const status = await (await this.desktop()).status();
-        const group = ["conflicted", "unstaged", "staged"].find((key) => status[key].some((entry) => entry.path === path));
-        if (group) await leaf.view.select(path, group);
-        else new import_obsidian4.Notice(t("This file has no Git changes.", "\u8FD9\u4EFD\u6587\u4EF6\u6CA1\u6709 Git \u6539\u52A8\u3002"));
-      } catch (error) {
-        new import_obsidian4.Notice(error.message);
-      }
-    } else await leaf.view.refresh();
-  }
-  refreshViews() {
-    for (const leaf of this.app.workspace.getLeavesOfType(changesViewType)) void leaf.view.refresh?.();
-  }
-  async perform(action2, ...args) {
+  async perform(action, ...args) {
     if (!this.usesDesktopGit() || !this.active) return;
     if (this.busy) {
-      if (action2 !== "startup") new import_obsidian4.Notice(t("A Git operation is in progress.", "\u6B63\u5728\u6267\u884C Git \u64CD\u4F5C\u3002"));
+      if (action !== "startup") new import_obsidian4.Notice(t("A Git operation is in progress.", "\u6B63\u5728\u6267\u884C Git \u64CD\u4F5C\u3002"));
       return;
     }
     this.busy = true;
-    for (const leaf of this.app.workspace.getLeavesOfType(changesViewType)) leaf.view.setBusy?.(true);
     try {
       const git = await this.desktop();
       const view = this.app.workspace.getActiveViewOfType(import_obsidian4.TextFileView);
       if (view?.file) await view.save(false);
-      if (this.gitPrefs.disablePush && ["push", "all"].includes(action2)) {
+      if (this.gitPrefs.disablePush && ["push", "all"].includes(action)) {
         throw new Error(t("Pushing is disabled in Vault Branch Sync settings.", "Vault Branch Sync \u8BBE\u7F6E\u5DF2\u7981\u7528\u63A8\u9001\u3002"));
       }
       const template = this.gitPrefs.message.trim() || t("Sync vault changes", "\u540C\u6B65\u7B14\u8BB0");
       const message = template.replaceAll("{{date}}", (0, import_obsidian4.moment)().format(this.gitPrefs.dateFormat));
       let result;
-      switch (action2) {
+      switch (action) {
         case "stage":
           await git.stage(args[0]);
           break;
@@ -2969,24 +2935,61 @@ var VaultBranchSync = class extends import_obsidian4.Plugin {
             pushEnabled: !this.gitPrefs.disablePush,
             resolve: (drafts) => resolveGitConflicts(git, disk, drafts, (plan, compare) => this.showReview(plan, compare))
           };
-          if (action2 === "panel") {
+          if (action === "panel") {
             const plan = await git.selection(disk);
             if (pendingReceive(this.app, plan.branch)) {
               plan.resolving = true;
               plan.outgoing = [];
               plan.selected = [];
+              plan.externalConflicts = [];
+            }
+            if (plan.externalConflicts?.length) {
+              plan.openConflict = async (path) => {
+                const file = this.app.vault.getFileByPath(path);
+                if (file) await this.app.workspace.getLeaf("tab").openFile(file);
+              };
             }
             const pending = pendingSync(this.app, plan.branch);
-            const choice = await this.showReview({
-              ...plan,
+            const focusPath = args[0];
+            if (focusPath && !plan.resolving && !plan.outgoing.some((row) => row.path === focusPath)) {
+              new import_obsidian4.Notice(t("This file has no Git changes.", "\u8FD9\u4EFD\u6587\u4EF6\u6CA1\u6709 Git \u6539\u52A8\u3002"));
+            }
+            Object.assign(plan, {
               selection: true,
               pending: pending?.sha,
+              focusPath,
               incoming: [],
               conflicts: [],
-              diff: (row) => git.diff(row.path, row.group, row.code),
-              hint: plan.resolving ? t("Sync to continue resolving the pending merge.", "\u70B9\u300C\u540C\u6B65\u300D\u7EE7\u7EED\u5904\u7406\u5C1A\u672A\u5B8C\u6210\u7684\u5408\u5E76\u3002") : void 0
-            }, void 0, this.figureChoices(plan.outgoing));
+              diff: (row) => git.diffSections(row),
+              editHunk: (row, section, index) => git.editSelectionHunk(plan, row, section, index, disk),
+              gitOptions: plan.resolving ? null : { push: !this.gitPrefs.disablePush },
+              hint: plan.externalConflicts?.length ? t("This checkout has a conflict from another Git operation. Review the files below and finish that operation before syncing.", "\u5176\u4ED6 Git \u64CD\u4F5C\u7559\u4E0B\u4E86\u51B2\u7A81\u3002\u8BF7\u6838\u5BF9\u4E0B\u9762\u7684\u6587\u4EF6\uFF0C\u5B8C\u6210\u539F\u64CD\u4F5C\u540E\u518D\u540C\u6B65\u3002") : plan.resolving ? t("Sync to continue resolving the pending merge.", "\u70B9\u300C\u540C\u6B65\u300D\u7EE7\u7EED\u5904\u7406\u5C1A\u672A\u5B8C\u6210\u7684\u5408\u5E76\u3002") : void 0
+            });
+            const choice = await this.showReview(plan, void 0, this.figureChoices(plan.outgoing));
             if (!choice || !this.active) break;
+            if (choice.action === "open-conflict") {
+              await plan.openConflict(choice.path);
+              break;
+            }
+            if (choice.action === "mark-resolved") {
+              if (plan.externalConflicts?.some((entry) => entry.path === choice.path) && (await git.status()).conflicted.some((entry) => entry.path === choice.path) && await git.head() === plan.head && (await git.raw(["symbolic-ref", "--quiet", "HEAD"])).trim() === plan.branch) {
+                await git.stage(choice.path);
+                result = t("Marked resolved: ", "\u5DF2\u6807\u8BB0\u89E3\u51B3 ") + choice.path;
+              }
+              break;
+            }
+            if (choice.action === "commit") {
+              if (!choice.selected.size || pending || plan.resolving) break;
+              await git.applySelection(plan, choice.selected, disk);
+              result = t("Committed ", "\u5DF2\u63D0\u4EA4\u5230\u672C\u673A ") + (await git.commit(message)).slice(0, 7);
+              break;
+            }
+            if (choice.action === "push") {
+              if (this.gitPrefs.disablePush || plan.resolving) break;
+              await git.verifySelection(plan);
+              result = await pushCurrent(this.app, git);
+              break;
+            }
             options.retry = choice.retry;
             options.expected = choice.selected;
             if (!plan.resolving) options.apply = () => git.applySelection(plan, choice.selected, disk);
@@ -3033,16 +3036,10 @@ var VaultBranchSync = class extends import_obsidian4.Plugin {
       this.gitError = null;
     } catch (error) {
       this.gitError = error.message;
-      if (this.active && action2 !== "startup") new import_obsidian4.Notice(error.message, 1e4);
+      if (this.active && action !== "startup") new import_obsidian4.Notice(error.message, 1e4);
     } finally {
       this.busy = false;
-      if (this.active) {
-        this.refreshStatus();
-        for (const leaf of this.app.workspace.getLeavesOfType(changesViewType)) {
-          leaf.view.setBusy?.(false);
-          void leaf.view.refresh?.();
-        }
-      }
+      if (this.active) this.refreshStatus();
     }
   }
   scheduleReceive() {
@@ -3054,7 +3051,7 @@ var VaultBranchSync = class extends import_obsidian4.Plugin {
     }, 300);
   }
   statusText() {
-    if (this.usesDesktopGit()) return this.gitError || t("Local Git checkout \xB7 Select files, then choose Sync.", "\u672C\u5730 Git \u5DE5\u4F5C\u533A \xB7 \u52FE\u9009\u6587\u4EF6\u540E\u70B9\u300C\u540C\u6B65\u300D\u3002");
+    if (this.usesDesktopGit()) return this.gitError || t("System Git \xB7 Select files in the sync panel.", "\u7CFB\u7EDF Git \xB7 \u6253\u5F00\u540C\u6B65\u9762\u677F\uFF0C\u52FE\u9009\u6587\u4EF6\u540E\u70B9\u300C\u540C\u6B65\u300D\u3002");
     const status = this.app.loadLocalStorage(statusKey);
     let text = t("No sync recorded on this device yet.", "\u672C\u8BBE\u5907\u5C1A\u65E0\u540C\u6B65\u8BB0\u5F55\u3002");
     if (status?.lastSuccess) text = t("Last successful sync", "\u4E0A\u6B21\u6210\u529F\u540C\u6B65") + " \xB7 " + new Date(status.lastSuccess).toLocaleString((0, import_obsidian4.getLanguage)());
